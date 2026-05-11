@@ -57,10 +57,42 @@ function Test-AgentRunning {
     }
 }
 
+function Find-ExistingAgent {
+    try {
+        $processes = Get-Process -Name "dotnet" -ErrorAction SilentlyContinue
+        foreach ($proc in $processes) {
+            try {
+                $cmdLine = (Get-WmiObject Win32_Process -Filter "ProcessId=$($proc.Id)" -ErrorAction SilentlyContinue).CommandLine
+                if ($cmdLine -and $cmdLine -like "*RansomwareDefense.Agent*") {
+                    return $proc.Id
+                }
+            } catch {
+                continue
+            }
+        }
+    } catch {
+    }
+    return $null
+}
+
 function Start-AgentProcess {
+    param([string]$LogDirectory)
+    
     Write-Host "Starting RansomwareDefense.Agent in background..."
-    $agentProcess = Start-Process -FilePath "dotnet" -ArgumentList "run --project `"$agentProject`"" -WindowStyle Hidden -PassThru
+    
+    $stdoutLog = Join-Path $LogDirectory "agent_startup_stdout.log"
+    $stderrLog = Join-Path $LogDirectory "agent_startup_stderr.log"
+    
+    $agentProcess = Start-Process -FilePath "dotnet" `
+        -ArgumentList "run --project `"$agentProject`"" `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput $stdoutLog `
+        -RedirectStandardError $stderrLog `
+        -PassThru
+    
     Write-Host "Agent started with PID: $($agentProcess.Id)"
+    Write-Host "Stdout log: $stdoutLog"
+    Write-Host "Stderr log: $stderrLog"
     
     Write-Host "Waiting for agent to be ready (max 30 seconds)..."
     $maxWaitSeconds = 30
@@ -68,7 +100,11 @@ function Start-AgentProcess {
     while ($elapsedSeconds -lt $maxWaitSeconds) {
         if (Test-AgentRunning) {
             Write-Host "Agent is ready."
-            return $agentProcess
+            return @{
+                Process = $agentProcess
+                StdoutLog = $stdoutLog
+                StderrLog = $stderrLog
+            }
         }
         Start-Sleep -Seconds 1
         $elapsedSeconds++
@@ -85,11 +121,17 @@ $updatedAppsettings = $false
 $previousTrainingMode = $null
 $agentWasRunning = Test-AgentRunning
 $startedAgent = $null
+$agentProcessId = $null
+$agentStdoutLog = $null
+$agentStderrLog = $null
 $collectionSuccessful = $false
 $errorMessage = $null
 $trainingDataModeRequested = "Holdout"
 $trainingDataModeEffective = $null
 $holdoutCsvExists = $false
+$agentStartRequested = $false
+$agentStartedByScript = $false
+$agentReusedExisting = $false
 
 if (Test-Path -LiteralPath $appsettingsPath) {
     $originalAppsettings = Get-Content -LiteralPath $appsettingsPath -Raw
@@ -182,9 +224,25 @@ if ($originalAppsettings) {
     }
 }
 
-if ($StartAgent -and -not $agentWasRunning) {
-    $startedAgent = Start-AgentProcess
-    Start-Sleep -Seconds 2
+New-Item -ItemType Directory -Force -Path $holdoutDirectory | Out-Null
+
+if ($StartAgent) {
+    $agentStartRequested = $true
+    
+    $existingAgentPid = Find-ExistingAgent
+    if ($null -ne $existingAgentPid) {
+        Write-Host "Agent is already running; reusing existing process PID $existingAgentPid"
+        $agentProcessId = $existingAgentPid
+        $agentReusedExisting = $true
+    } else {
+        $agentInfo = Start-AgentProcess -LogDirectory $holdoutDirectory
+        $startedAgent = $agentInfo.Process
+        $agentProcessId = $startedAgent.Id
+        $agentStdoutLog = $agentInfo.StdoutLog
+        $agentStderrLog = $agentInfo.StderrLog
+        $agentStartedByScript = $true
+        Start-Sleep -Seconds 2
+    }
 } elseif (-not $agentWasRunning) {
     Write-Error "Agent is not running and -StartAgent was not specified."
     exit 1
@@ -289,6 +347,12 @@ $summary = [ordered]@{
     rows_added = $rowsAdded
     controlled_termination_included = $false
     agent_was_running = $agentWasRunning
+    agent_start_requested = $agentStartRequested
+    agent_started_by_script = $agentStartedByScript
+    agent_reused_existing = $agentReusedExisting
+    agent_process_id = if ($agentProcessId) { $agentProcessId } else { $null }
+    agent_stdout_log = if ($agentStdoutLog) { $agentStdoutLog } else { $null }
+    agent_stderr_log = if ($agentStderrLog) { $agentStderrLog } else { $null }
     training_data_mode_requested = $trainingDataModeRequested
     training_data_mode_effective = if ($updatedAppsettings) { "Holdout" } else { $previousTrainingMode }
     holdout_csv_exists = $holdoutCsvExists
@@ -305,6 +369,11 @@ Write-Host "Rows before: $rowsBefore"
 Write-Host "Rows after: $rowsAfter"
 Write-Host "Rows added: $rowsAdded"
 Write-Host "Collection successful: $collectionSuccessful"
+if ($agentStartedByScript) {
+    Write-Host "Agent started by script: PID $agentProcessId"
+} elseif ($agentReusedExisting) {
+    Write-Host "Agent reused existing: PID $agentProcessId"
+}
 Write-Host "Summary written:"
 Write-Host "  $summaryPath"
 

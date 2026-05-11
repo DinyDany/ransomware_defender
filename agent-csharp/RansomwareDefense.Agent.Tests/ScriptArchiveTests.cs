@@ -268,6 +268,39 @@ public sealed class ScriptArchiveTests
     }
 
     [Fact]
+    public void FileActivityHoldoutCollectionScript_DetectsDuplicateAgent()
+    {
+        var script = File.ReadAllText(FindScript("run_file_activity_holdout_collection.ps1"));
+
+        Assert.Contains("Find-ExistingAgent", script, StringComparison.Ordinal);
+        Assert.Contains("RansomwareDefense.Agent", script, StringComparison.Ordinal);
+        Assert.Contains("already running", script, StringComparison.Ordinal);
+        Assert.Contains("reusing existing", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FileActivityHoldoutCollectionScript_HandlesAgentLogging()
+    {
+        var script = File.ReadAllText(FindScript("run_file_activity_holdout_collection.ps1"));
+
+        Assert.Contains("agent_startup_stdout.log", script, StringComparison.Ordinal);
+        Assert.Contains("agent_startup_stderr.log", script, StringComparison.Ordinal);
+        Assert.Contains("RedirectStandardOutput", script, StringComparison.Ordinal);
+        Assert.Contains("RedirectStandardError", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FileActivityHoldoutCollectionScript_TrackAgentState()
+    {
+        var script = File.ReadAllText(FindScript("run_file_activity_holdout_collection.ps1"));
+
+        Assert.Contains("agent_start_requested", script, StringComparison.Ordinal);
+        Assert.Contains("agent_started_by_script", script, StringComparison.Ordinal);
+        Assert.Contains("agent_reused_existing", script, StringComparison.Ordinal);
+        Assert.Contains("agent_process_id", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
 
     public void InferenceApi_ExposesFileActivityPredictionEndpoint()
     {
