@@ -1,0 +1,10 @@
+pandas
+numpy
+scikit-learn
+joblib
+skl2onnx
+onnx
+onnxruntime
+fastapi
+uvicorn
+pydantic

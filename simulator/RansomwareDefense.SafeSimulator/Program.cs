@@ -1,0 +1,48 @@
+using RansomwareDefense.SafeSimulator;
+
+var scenario = args.Length > 0 ? args[0] : string.Empty;
+if (string.IsNullOrWhiteSpace(scenario))
+{
+    Console.WriteLine("Usage: RansomwareDefense.SafeSimulator <scenario>");
+    Console.WriteLine("Scenarios: init-test-directory, benign-small, benign-backup, benign-editor, benign-document-editing, benign-photo-import, benign-project-build, benign-log-rotation, benign-backup-large, suspicious-mass-write, suspicious-rename, controlled-real-encryption, controlled-real-encryption-restore, controlled-termination-demo");
+    return 1;
+}
+
+try
+{
+    var runner = new SafeSimulatorRunner();
+    if (string.Equals(scenario, "init-test-directory", StringComparison.OrdinalIgnoreCase))
+    {
+        var markerPath = await runner.InitializeTestDirectoryAsync();
+        Console.WriteLine($"Initialized test directory: {SafeSimulatorRunner.DefaultTargetDirectory}");
+        Console.WriteLine($"Safety marker: {markerPath}");
+        return 0;
+    }
+
+    if (string.Equals(scenario, "controlled-real-encryption-restore", StringComparison.OrdinalIgnoreCase))
+    {
+        var report = await runner.RestoreControlledRealEncryptionAsync();
+        Console.WriteLine($"Restore report written: {report.ReportPath}");
+        Console.WriteLine($"Restored files: {report.RestoredFiles}");
+        Console.WriteLine($"Failed restores: {report.FailedRestores}");
+        Console.WriteLine($"Restore successful: {report.RestoreSuccessful}");
+        return report.RestoreSuccessful ? 0 : 2;
+    }
+
+    var summary = await runner.RunAsync(scenario);
+
+    Console.WriteLine();
+    Console.WriteLine($"Finished scenario: {summary.Scenario}");
+    Console.WriteLine($"Duration: {summary.DurationMs} ms");
+    Console.WriteLine($"Files created: {summary.FilesCreated}");
+    Console.WriteLine($"Files modified: {summary.FilesModified}");
+    Console.WriteLine($"Files renamed: {summary.FilesRenamed}");
+    Console.WriteLine($"Files deleted: {summary.FilesDeleted}");
+    Console.WriteLine($"Summary written: {summary.SummaryPath}");
+    return 0;
+}
+catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or IOException)
+{
+    Console.Error.WriteLine(exception.Message);
+    return 2;
+}

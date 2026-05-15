@@ -2,7 +2,10 @@ param(
     [int]$Repetitions = 5,
     [bool]$CleanTestDirectory = $true,
     [int]$DelayBetweenScenariosSeconds = 2,
-    [bool]$StartAgent = $false
+    [bool]$StartAgent = $false,
+    [string]$MeasurementName,
+    [string]$MeasurementType,
+    [string]$MeasurementId
 )
 
 $ErrorActionPreference = "Stop"
@@ -18,6 +21,7 @@ $measurementContextPath = Join-Path $logsDirectory "current_measurement_context.
 $simulatorProject = Join-Path $repoRoot "simulator\RansomwareDefense.SafeSimulator"
 $agentProject = Join-Path $repoRoot "agent-csharp\RansomwareDefense.Agent\RansomwareDefense.Agent.csproj"
 $appsettingsPath = Join-Path $repoRoot "agent-csharp\RansomwareDefense.Agent\appsettings.json"
+. (Join-Path $PSScriptRoot "measurement_metadata.ps1")
 
 $benignScenarios = @(
     "benign-small",
@@ -33,7 +37,8 @@ $benignScenarios = @(
 
 $suspiciousScenarios = @(
     "suspicious-mass-write",
-    "suspicious-rename"
+    "suspicious-rename",
+    "controlled-real-encryption"
 )
 
 $allScenarios = @($benignScenarios + $suspiciousScenarios)
@@ -57,22 +62,73 @@ function Test-AgentRunning {
     }
 }
 
-function Find-ExistingAgent {
+function Get-AgentDetectionMethod {
+    param(
+        [string]$ProcessName,
+        [string]$CommandLine
+    )
+
+    if ([string]::Equals($ProcessName, "RansomwareDefense.Agent", [StringComparison]::OrdinalIgnoreCase)) {
+        return "process_name"
+    }
+
+    if ([string]::Equals($ProcessName, "dotnet", [StringComparison]::OrdinalIgnoreCase) -and
+        $CommandLine -like "*RansomwareDefense.Agent*") {
+        return "dotnet_command_line"
+    }
+
+    if ($CommandLine -like "*agent-csharp\RansomwareDefense.Agent*") {
+        return "agent_path_command_line"
+    }
+
+    if ($CommandLine -like "*RansomwareDefense.Agent.csproj*") {
+        return "agent_csproj_command_line"
+    }
+
+    return $null
+}
+
+function Get-AgentProcessDetections {
     try {
-        $processes = Get-Process -Name "dotnet" -ErrorAction SilentlyContinue
-        foreach ($proc in $processes) {
-            try {
-                $cmdLine = (Get-WmiObject Win32_Process -Filter "ProcessId=$($proc.Id)" -ErrorAction SilentlyContinue).CommandLine
-                if ($cmdLine -and $cmdLine -like "*RansomwareDefense.Agent*") {
-                    return $proc.Id
+        $processes = Get-CimInstance Win32_Process -ErrorAction Stop
+        $detections = @()
+
+        foreach ($process in $processes) {
+            $rawProcessName = [string]$process.Name
+            $processName = if ($rawProcessName.EndsWith(".exe", [StringComparison]::OrdinalIgnoreCase)) {
+                [System.IO.Path]::GetFileNameWithoutExtension($rawProcessName)
+            } else {
+                $rawProcessName
+            }
+            $commandLine = if ($null -ne $process.CommandLine) { [string]$process.CommandLine } else { "" }
+            $detectionMethod = Get-AgentDetectionMethod -ProcessName $processName -CommandLine $commandLine
+
+            if ($null -ne $detectionMethod) {
+                $detections += [pscustomobject]@{
+                    ProcessId = [int]$process.ProcessId
+                    ProcessName = $processName
+                    CommandLine = $commandLine
+                    DetectionMethod = $detectionMethod
                 }
-            } catch {
-                continue
             }
         }
+
+        return @($detections | Sort-Object ProcessId)
     } catch {
+        Write-Warning "Agent process detection failed: $_"
+        return @()
     }
-    return $null
+}
+
+function Get-AgentDetection {
+    $detections = @(Get-AgentProcessDetections)
+    $primaryDetection = if ($detections.Count -gt 0) { $detections[0] } else { $null }
+
+    return [pscustomobject]@{
+        IsRunning = $null -ne $primaryDetection
+        Primary = $primaryDetection
+        Processes = $detections
+    }
 }
 
 function Start-AgentProcess {
@@ -119,9 +175,14 @@ $responseDryRun = $null
 $originalAppsettings = $null
 $updatedAppsettings = $false
 $previousTrainingMode = $null
-$agentWasRunning = Test-AgentRunning
+$agentDetection = Get-AgentDetection
+$detectedAgent = $agentDetection.Primary
+$agentWasRunning = [bool]$agentDetection.IsRunning
 $startedAgent = $null
-$agentProcessId = $null
+$agentProcessId = if ($detectedAgent) { $detectedAgent.ProcessId } else { $null }
+$agentProcessName = if ($detectedAgent) { $detectedAgent.ProcessName } else { $null }
+$agentDetectionMethod = if ($detectedAgent) { $detectedAgent.DetectionMethod } else { $null }
+$agentCommandLine = if ($detectedAgent) { $detectedAgent.CommandLine } else { $null }
 $agentStdoutLog = $null
 $agentStderrLog = $null
 $collectionSuccessful = $false
@@ -157,7 +218,14 @@ Write-Host "Target directory: $targetDirectory"
 Write-Host "Holdout CSV: $holdoutCsv"
 Write-Host "Repetitions: $Repetitions"
 Write-Host "Agent running: $agentWasRunning"
-Write-Host "Safety notice: only SafeSimulator scenarios are executed; no malware, encryption, destructive file operations, or general process termination are used."
+Write-Host "detected_agent_process_id: $(if ($agentProcessId) { $agentProcessId } else { "<none>" })"
+Write-Host "detected_agent_process_name: $(if ($agentProcessName) { $agentProcessName } else { "<none>" })"
+Write-Host "detected_agent_command_line: $(if ($agentCommandLine) { $agentCommandLine } else { "<none>" })"
+Write-Host "Safety notice: only SafeSimulator scenarios are executed; controlled-real-encryption uses real AES only on simulator-created test files with restore metadata. No malware, ransomware, destructive operations on user files, or general process termination are used."
+
+if ($agentDetection.Processes.Count -gt 1) {
+    Write-Warning "Multiple agent processes detected. Stop duplicates before running holdout collection."
+}
 
 if (-not [string]::Equals($profile, "DemoSafe", [StringComparison]::OrdinalIgnoreCase)) {
     $errorMessage = "Holdout collection must run in DemoSafe mode."
@@ -198,6 +266,10 @@ Agent is not running. Start the agent before holdout collection:
 
   dotnet run --project .\agent-csharp\RansomwareDefense.Agent\RansomwareDefense.Agent.csproj
 
+You can verify agent process detection with:
+
+  Get-CimInstance Win32_Process | Where-Object { `$_.CommandLine -like "*RansomwareDefense.Agent*" }
+
 Alternatively, use the -StartAgent parameter:
 
   .\scripts\run_file_activity_holdout_collection.ps1 -StartAgent `$true
@@ -228,35 +300,63 @@ New-Item -ItemType Directory -Force -Path $holdoutDirectory | Out-Null
 
 if ($StartAgent) {
     $agentStartRequested = $true
-    
-    $existingAgentPid = Find-ExistingAgent
-    if ($null -ne $existingAgentPid) {
-        Write-Host "Agent is already running; reusing existing process PID $existingAgentPid"
-        $agentProcessId = $existingAgentPid
+
+    if ($agentWasRunning) {
+        Write-Host "Agent already running; reusing PID $agentProcessId"
         $agentReusedExisting = $true
     } else {
         $agentInfo = Start-AgentProcess -LogDirectory $holdoutDirectory
         $startedAgent = $agentInfo.Process
         $agentProcessId = $startedAgent.Id
+        $agentProcessName = $startedAgent.ProcessName
+        $agentDetectionMethod = "started_by_script"
+        $agentCommandLine = "dotnet run --project `"$agentProject`""
         $agentStdoutLog = $agentInfo.StdoutLog
         $agentStderrLog = $agentInfo.StderrLog
         $agentStartedByScript = $true
         Start-Sleep -Seconds 2
+
+        $agentDetection = Get-AgentDetection
+        $detectedAgent = $agentDetection.Primary
+        if ($detectedAgent) {
+            $agentProcessId = $detectedAgent.ProcessId
+            $agentProcessName = $detectedAgent.ProcessName
+            $agentDetectionMethod = $detectedAgent.DetectionMethod
+            $agentCommandLine = $detectedAgent.CommandLine
+        }
+
+        Write-Host "detected_agent_process_id: $(if ($agentProcessId) { $agentProcessId } else { "<none>" })"
+        Write-Host "detected_agent_process_name: $(if ($agentProcessName) { $agentProcessName } else { "<none>" })"
+        Write-Host "detected_agent_command_line: $(if ($agentCommandLine) { $agentCommandLine } else { "<none>" })"
+
+        if ($agentDetection.Processes.Count -gt 1) {
+            Write-Warning "Multiple agent processes detected. Stop duplicates before running holdout collection."
+        }
     }
 } elseif (-not $agentWasRunning) {
-    Write-Error "Agent is not running and -StartAgent was not specified."
+    Write-Error "Agent is not running and -StartAgent was not specified. Verify with: Get-CimInstance Win32_Process | Where-Object { `$_.CommandLine -like `"*RansomwareDefense.Agent*`" }"
     exit 1
 }
 
 New-Item -ItemType Directory -Force -Path $targetDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path $holdoutDirectory | Out-Null
+dotnet run --project $simulatorProject -- init-test-directory
+if ($LASTEXITCODE -ne 0) {
+    throw "SafeSimulator init-test-directory failed."
+}
 
 $rowsBefore = Get-CsvDataRowCount $holdoutCsv
-$measurementId = Get-Date -Format "yyyyMMdd_HHmmss"
+$measurementName = if (-not [string]::IsNullOrWhiteSpace($MeasurementName)) { $MeasurementName } else { "File activity holdout data collection" }
+$measurementType = if (-not [string]::IsNullOrWhiteSpace($MeasurementType)) { $MeasurementType } else { "File activity ML holdout validation" }
+$measurementId = if (-not [string]::IsNullOrWhiteSpace($MeasurementId)) {
+    $MeasurementId
+} else {
+    New-SafeMeasurementId -MeasurementName $measurementName -MeasurementType $measurementType -ActiveProfile $profile
+}
 $startedAt = (Get-Date).ToUniversalTime().ToString("o")
 $measurementContext = [ordered]@{
-    measurement_name = "File activity holdout data collection"
-    measurement_type = "File activity ML holdout validation"
+    measurement_name = $measurementName
+    measurement_type = $measurementType
     measurement_id = $measurementId
     active_profile = $profile
     dry_run = $true
@@ -265,6 +365,18 @@ $measurementContext = [ordered]@{
     scenario_group = "file_activity_holdout"
 }
 $measurementContext | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $measurementContextPath -Encoding UTF8
+$runMetadata = Get-MeasurementMetadata `
+    -SourceDirectory $logsDirectory `
+    -LogsDirectory $logsDirectory `
+    -MeasurementName $measurementName `
+    -MeasurementType $measurementType `
+    -MeasurementId $measurementId `
+    -ActiveProfile $profile `
+    -DryRun $true `
+    -Repetitions $Repetitions `
+    -RunHoldoutCollection $true `
+    -Notes "Created by run_file_activity_holdout_collection.ps1." `
+    -CreateIfMissing
 
 $totalRuns = 0
 $benignRuns = 0
@@ -318,6 +430,18 @@ $rowsAfter = Get-CsvDataRowCount $holdoutCsv
 $rowsAdded = [math]::Max(0, $rowsAfter - $rowsBefore)
 $holdoutCsvExists = Test-Path -LiteralPath $holdoutCsv
 $finishedAt = (Get-Date).ToUniversalTime().ToString("o")
+$runMetadata = Get-MeasurementMetadata `
+    -SourceDirectory $logsDirectory `
+    -LogsDirectory $logsDirectory `
+    -MeasurementName $measurementName `
+    -MeasurementType $measurementType `
+    -MeasurementId $measurementId `
+    -ActiveProfile $profile `
+    -DryRun $true `
+    -Repetitions $Repetitions `
+    -RunHoldoutCollection $true `
+    -Notes "Created by run_file_activity_holdout_collection.ps1." `
+    -CreateIfMissing
 
 if ($rowsAdded -gt 0) {
     $collectionSuccessful = $true
@@ -351,6 +475,9 @@ $summary = [ordered]@{
     agent_started_by_script = $agentStartedByScript
     agent_reused_existing = $agentReusedExisting
     agent_process_id = if ($agentProcessId) { $agentProcessId } else { $null }
+    agent_process_name = if ($agentProcessName) { $agentProcessName } else { $null }
+    agent_detection_method = if ($agentDetectionMethod) { $agentDetectionMethod } else { $null }
+    agent_command_line = if ($agentCommandLine) { $agentCommandLine } else { $null }
     agent_stdout_log = if ($agentStdoutLog) { $agentStdoutLog } else { $null }
     agent_stderr_log = if ($agentStderrLog) { $agentStderrLog } else { $null }
     training_data_mode_requested = $trainingDataModeRequested

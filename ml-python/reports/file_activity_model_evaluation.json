@@ -1,0 +1,33 @@
+{
+  "model_name": "file_activity_window_model",
+  "evaluated_at": "2026-05-11T21:32:09.152936+00:00",
+  "total_rows": 424,
+  "train_rows": 309,
+  "test_rows": 115,
+  "benign_rows": 324,
+  "suspicious_rows": 100,
+  "split_strategy": "group_shuffle_split_by_run_id",
+  "group_column": "run_id",
+  "train_group_count": 126,
+  "test_group_count": 42,
+  "possible_leakage_warning": null,
+  "validation_notes": "Validation is grouped by run_id; identical groups are kept out of both train and test.",
+  "recommended_threshold": 0.6,
+  "accuracy": 0.9826086956521739,
+  "precision": 1.0,
+  "recall": 0.9393939393939394,
+  "f1_score": 0.96875,
+  "roc_auc": 0.9750554323725056,
+  "confusion_matrix": [
+    [
+      82,
+      0
+    ],
+    [
+      2,
+      31
+    ]
+  ],
+  "threshold_report_path": "C:\\Users\\KomPhone\\Documents\\GitHub\\ransomware_defender\\ml-python\\reports\\file_activity_threshold_evaluation.csv",
+  "notes": "Threshold evaluation for the defensive file-activity-window prototype model."
+}

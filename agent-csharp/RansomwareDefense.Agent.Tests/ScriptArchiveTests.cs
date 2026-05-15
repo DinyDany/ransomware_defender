@@ -240,6 +240,10 @@ public sealed class ScriptArchiveTests
 
         Assert.Contains("collection_successful", script, StringComparison.Ordinal);
         Assert.Contains("agent_was_running", script, StringComparison.Ordinal);
+        Assert.Contains("agent_process_id", script, StringComparison.Ordinal);
+        Assert.Contains("agent_process_name", script, StringComparison.Ordinal);
+        Assert.Contains("agent_detection_method", script, StringComparison.Ordinal);
+        Assert.Contains("agent_command_line", script, StringComparison.Ordinal);
         Assert.Contains("training_data_mode_requested", script, StringComparison.Ordinal);
         Assert.Contains("training_data_mode_effective", script, StringComparison.Ordinal);
         Assert.Contains("holdout_csv_exists", script, StringComparison.Ordinal);
@@ -272,10 +276,13 @@ public sealed class ScriptArchiveTests
     {
         var script = File.ReadAllText(FindScript("run_file_activity_holdout_collection.ps1"));
 
-        Assert.Contains("Find-ExistingAgent", script, StringComparison.Ordinal);
+        Assert.Contains("Get-AgentProcessDetections", script, StringComparison.Ordinal);
+        Assert.Contains("Get-CimInstance Win32_Process", script, StringComparison.Ordinal);
         Assert.Contains("RansomwareDefense.Agent", script, StringComparison.Ordinal);
         Assert.Contains("already running", script, StringComparison.Ordinal);
-        Assert.Contains("reusing existing", script, StringComparison.Ordinal);
+        Assert.Contains("reusing PID", script, StringComparison.Ordinal);
+        Assert.Contains("Multiple agent processes detected. Stop duplicates before running holdout collection.", script, StringComparison.Ordinal);
+        Assert.Contains("RansomwareDefense.Agent.csproj", script, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -298,6 +305,129 @@ public sealed class ScriptArchiveTests
         Assert.Contains("agent_started_by_script", script, StringComparison.Ordinal);
         Assert.Contains("agent_reused_existing", script, StringComparison.Ordinal);
         Assert.Contains("agent_process_id", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunMeasurementScript_OrchestratesMetadataAndExports()
+    {
+        var script = File.ReadAllText(FindScript("run_measurement.ps1"));
+
+        Assert.Contains("[string]$MeasurementName", script, StringComparison.Ordinal);
+        Assert.Contains("[string]$MeasurementType", script, StringComparison.Ordinal);
+        Assert.Contains("[string]$Profile = \"DemoSafe\"", script, StringComparison.Ordinal);
+        Assert.Contains("[int]$Repetitions = 1", script, StringComparison.Ordinal);
+        Assert.Contains("[bool]$RunSafeTests = $true", script, StringComparison.Ordinal);
+        Assert.Contains("run_metadata.json", script, StringComparison.Ordinal);
+        Assert.Contains("Save-MeasurementMetadata -Status \"running\"", script, StringComparison.Ordinal);
+        Assert.Contains("Save-MeasurementMetadata -Status \"completed\"", script, StringComparison.Ordinal);
+        Assert.Contains("Save-MeasurementMetadata -Status \"failed\"", script, StringComparison.Ordinal);
+        Assert.Contains("Save-MeasurementMetadata -Status \"cancelled\"", script, StringComparison.Ordinal);
+        Assert.Contains("-FailedStep $Name", script, StringComparison.Ordinal);
+        Assert.Contains("-ErrorMessage $message", script, StringComparison.Ordinal);
+        Assert.Contains("finally", script, StringComparison.Ordinal);
+        Assert.Contains("Stop-StartedMeasurementAgent", script, StringComparison.Ordinal);
+        Assert.Contains("export_dashboard.ps1", script, StringComparison.Ordinal);
+        Assert.Contains("export_thesis_package.ps1", script, StringComparison.Ordinal);
+        Assert.Contains("export_test_report.ps1", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunMeasurementScript_UsesSafeAgentDetectionAndNoDuplicateStart()
+    {
+        var script = File.ReadAllText(FindScript("run_measurement.ps1"));
+
+        Assert.Contains("AgentReadyTimeoutSeconds", script, StringComparison.Ordinal);
+        Assert.Contains("Test-AgentReadyFromStdout", script, StringComparison.Ordinal);
+        Assert.Contains("Application started", script, StringComparison.Ordinal);
+        Assert.Contains("health_status=healthy", script, StringComparison.Ordinal);
+        Assert.Contains("Health status healthy", script, StringComparison.Ordinal);
+        Assert.Contains("Write-AgentReadinessDiagnostics", script, StringComparison.Ordinal);
+        Assert.Contains("last 30 stdout lines", script, StringComparison.Ordinal);
+        Assert.Contains("last 30 stderr lines", script, StringComparison.Ordinal);
+        Assert.Contains("Get-CimInstance Win32_Process", script, StringComparison.Ordinal);
+        Assert.Contains("RansomwareDefense.Agent.csproj", script, StringComparison.Ordinal);
+        Assert.Contains("Agent already running; reusing PID", script, StringComparison.Ordinal);
+        Assert.Contains("Existing agent was reused; leaving it running.", script, StringComparison.Ordinal);
+        Assert.Contains("agentStartedByScript", script, StringComparison.Ordinal);
+        Assert.Contains("agentReusedExisting", script, StringComparison.Ordinal);
+        Assert.Contains("agentStoppedByScript", script, StringComparison.Ordinal);
+        Assert.Contains("agentStopResult", script, StringComparison.Ordinal);
+        Assert.Contains("measurement_agent_stdout.log", script, StringComparison.Ordinal);
+        Assert.Contains("measurement_agent_stderr.log", script, StringComparison.Ordinal);
+        Assert.Contains("Multiple agent processes detected. Stop duplicates before running measurement.", script, StringComparison.Ordinal);
+        Assert.Contains("$script:startedAgent = $process", script, StringComparison.Ordinal);
+        Assert.Contains("\"stopped_gracefully\"", script, StringComparison.Ordinal);
+        Assert.Contains("\"killed\"", script, StringComparison.Ordinal);
+        Assert.Contains("\"not_running\"", script, StringComparison.Ordinal);
+        Assert.Contains("\"failed_to_stop\"", script, StringComparison.Ordinal);
+        Assert.Contains("reused_existing_left_running", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunMeasurementScript_ContainsControlledEncryptionPreventionWorkflow()
+    {
+        var script = File.ReadAllText(FindScript("run_measurement.ps1"));
+
+        Assert.Contains("RunControlledEncryptionPrevention", script, StringComparison.Ordinal);
+        Assert.Contains("controlled_encryption_prevention_report.json", script, StringComparison.Ordinal);
+        Assert.Contains("ControlledEncryptionDemo", script, StringComparison.Ordinal);
+        Assert.Contains("controlled-real-encryption-restore", script, StringComparison.Ordinal);
+        Assert.Contains("prevention_successful", script, StringComparison.Ordinal);
+        Assert.Contains("files_encrypted_before_termination", script, StringComparison.Ordinal);
+        Assert.Contains("restore_successful", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MeasurementMetadataScript_ContainsAgentLifecycleFields()
+    {
+        var script = File.ReadAllText(FindScript("measurement_metadata.ps1"));
+
+        Assert.Contains("Convert-ToIsoUtcDateTimeString", script, StringComparison.Ordinal);
+        Assert.Contains("Get-ScenarioRunIds", script, StringComparison.Ordinal);
+        Assert.Contains("[string]$MeasurementId", script, StringComparison.Ordinal);
+        Assert.Contains("[string]$StartedAt", script, StringComparison.Ordinal);
+        Assert.Contains("MeasurementId", script, StringComparison.Ordinal);
+        Assert.Contains("CreationTimeUtc", script, StringComparison.Ordinal);
+        Assert.Contains("LastWriteTimeUtc", script, StringComparison.Ordinal);
+        Assert.Contains("agent_started_by_script", script, StringComparison.Ordinal);
+        Assert.Contains("agent_reused_existing", script, StringComparison.Ordinal);
+        Assert.Contains("agent_process_id", script, StringComparison.Ordinal);
+        Assert.Contains("agent_stopped_by_script", script, StringComparison.Ordinal);
+        Assert.Contains("agent_stop_result", script, StringComparison.Ordinal);
+        Assert.Contains("agent_stdout_log", script, StringComparison.Ordinal);
+        Assert.Contains("agent_stderr_log", script, StringComparison.Ordinal);
+        Assert.Contains("created_at_local", script, StringComparison.Ordinal);
+        Assert.Contains("started_at_local", script, StringComparison.Ordinal);
+        Assert.Contains("finished_at_local", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DashboardAndThesisExports_ShowControlledEncryptionPrevention()
+    {
+        var dashboard = File.ReadAllText(FindScript("export_dashboard.ps1"));
+        var thesis = File.ReadAllText(FindScript("export_thesis_package.ps1"));
+
+        Assert.Contains("Controlled Real Encryption Prevention", dashboard, StringComparison.Ordinal);
+        Assert.Contains("files_encrypted_before_detection", dashboard, StringComparison.Ordinal);
+        Assert.Contains("files_encrypted_before_termination", dashboard, StringComparison.Ordinal);
+        Assert.Contains("restore_successful", dashboard, StringComparison.Ordinal);
+        Assert.Contains("Kontrollált titkosítási workload megakadályozása", thesis, StringComparison.Ordinal);
+        Assert.Contains("files_encrypted_before_detection", thesis, StringComparison.Ordinal);
+        Assert.Contains("files_encrypted_before_termination", thesis, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RunMeasurementScript_EnforcesSafetyBoundaries()
+    {
+        var script = File.ReadAllText(FindScript("run_measurement.ps1"));
+
+        Assert.Contains("DryRun=false is only allowed for ControlledTerminationDemo or ControlledEncryptionDemo measurements.", script, StringComparison.Ordinal);
+        Assert.Contains("RunControlledTerminationDemo requires -Profile ControlledTerminationDemo.", script, StringComparison.Ordinal);
+        Assert.Contains("Active appsettings profile must be ControlledTerminationDemo", script, StringComparison.Ordinal);
+        Assert.Contains("RunControlledEncryptionPrevention requires -Profile ControlledEncryptionDemo.", script, StringComparison.Ordinal);
+        Assert.Contains("Python API is required for ML/holdout measurements.", script, StringComparison.Ordinal);
+        Assert.Contains("logs\\simulator_runs\\*.json", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("Remove-Item -LiteralPath $repoRoot", script, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -481,8 +611,9 @@ public sealed class ScriptArchiveTests
 
         Assert.Contains("$isLogsRootInput", script, StringComparison.Ordinal);
         Assert.Contains("$isRunArchiveInput", script, StringComparison.Ordinal);
-        Assert.Contains("run_metadata.json is optional when exporting from the logs root", script, StringComparison.Ordinal);
-        Assert.Contains("Run ID will be n/a", script, StringComparison.Ordinal);
+        Assert.Contains("run_metadata.json was auto-created", script, StringComparison.Ordinal);
+        Assert.Contains("Measurement ID:", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("Run ID will be n/a", script, StringComparison.Ordinal);
     }
 
     [Fact]

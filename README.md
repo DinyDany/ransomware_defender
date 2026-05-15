@@ -49,6 +49,47 @@ Logs are written to:
 dotnet test agent-csharp\RansomwareDefense.sln
 ```
 
+## Measurement runner
+
+`scripts\run_measurement.ps1` is the unified entry point for a complete measurement campaign. It initializes `logs\run_metadata.json`, checks the expected profile and services, runs the selected safe measurement steps, exports reports, refreshes `logs\dashboard.html`, and creates a thesis export package.
+
+Full usage guide:
+
+- [docs\measurement_runner.md](docs/measurement_runner.md)
+
+Prerequisites:
+
+- .NET 8 SDK
+- The configured test directory, usually `C:\RansomwareDefenseTest`
+- The C# Agent running, or `-StartAgent $true` so the runner can start it
+- The Python FastAPI inference API running for ML, holdout collection, or holdout evaluation measurements
+
+Start the Python API when the measurement type depends on ML or holdout validation:
+
+```powershell
+cd C:\Users\KomPhone\Documents\GitHub\ransomware_defender\ml-python
+.\.venv\Scripts\activate
+python -m uvicorn src.inference_api:app --host 127.0.0.1 --port 8000
+```
+
+Start the Agent manually:
+
+```powershell
+dotnet run --project .\agent-csharp\RansomwareDefense.Agent\RansomwareDefense.Agent.csproj
+```
+
+Or let the runner start it when no Agent is already running:
+
+```powershell
+.\scripts\run_measurement.ps1 -MeasurementName "DemoSafe measurement runner validation" -MeasurementType "Measurement runner validation" -StartAgent $true
+```
+
+Use `-StartAgent $true` for local DemoSafe or controlled thesis measurements when you want the runner to start the Agent and write Agent stdout/stderr to `logs\measurement_agent_stdout.log` and `logs\measurement_agent_stderr.log`. If an Agent is already detected, the runner reuses it instead of starting a duplicate.
+
+Results are written under `logs\`, including `logs\run_metadata.json`, `logs\test_evaluation_report.json`, `logs\detection_report.json`, `logs\alert_report.json`, `logs\response_report.json`, `logs\dashboard.html`, `logs\simulator_runs\*.json`, optional holdout files under `logs\holdout\`, and the thesis package under `logs\thesis_exports\<measurement_id>\`.
+
+The Measurement ID appears in `logs\run_metadata.json`, the dashboard header, exported reports, and thesis summary. A Measurement ID identifies the whole measurement campaign, for example `20260514_153000_demosafe_holdout_validation`. A scenario `run_id` identifies one concrete simulator scenario run, for example `20260514144939_suspicious-rename`.
+
 ### Final Measurement Workflow
 
 The final thesis measurement is a two-step export: first run the normal `DemoSafe` DryRun measurement, then run the separate `ControlledTerminationDemo` SafeWorker-only demonstration. The export script does not change `appsettings.json`; check and switch the profile manually, then restart the agent.
@@ -653,3 +694,30 @@ The C# agent can be configured to call this endpoint through:
 ```
 
 If the API is not reachable, the C# `RestModelScorer` logs a warning and falls back to the safe mock scorer. DryRun remains enabled; no process is stopped.
+
+### Controlled Real Encryption Workload
+
+`controlled-real-encryption` is a defensive test workload for encryption-behavior detection. It uses real AES encryption only on SafeSimulator-created test files under `C:\RansomwareDefenseTest`, requires the safety marker `C:\RansomwareDefenseTest\.ransomware_defense_test_marker`, writes local restore metadata under `logs\encryption_test`, and can be restored with:
+
+```powershell
+dotnet run --project .\simulator\RansomwareDefense.SafeSimulator -- init-test-directory
+dotnet run --project .\simulator\RansomwareDefense.SafeSimulator -- controlled-real-encryption
+dotnet run --project .\simulator\RansomwareDefense.SafeSimulator -- controlled-real-encryption-restore
+```
+
+This is not ransomware and must not be used on Desktop, Documents, a full drive, user data, or arbitrary recursive paths. The restore metadata is stored only for test recovery.
+
+### Controlled Real Encryption Prevention
+
+`ControlledEncryptionDemo` measures whether the Agent can warn/block and then stop only the controlled `RansomwareDefense.SafeWorker` encryption workload before all planned test files are encrypted. The worker state is written to `logs\controlled_encryption_worker_state.json`, the prevention report is written to `logs\controlled_encryption_prevention_report.json`, and restore is still required after the run.
+
+```powershell
+.\scripts\run_measurement.ps1 `
+  -MeasurementName "Controlled real encryption prevention" `
+  -MeasurementType "Controlled encryption prevention" `
+  -Profile ControlledEncryptionDemo `
+  -RunControlledEncryptionPrevention $true `
+  -OpenDashboard $true
+```
+
+The response engine may terminate only `RansomwareDefense.SafeWorker` after the controlled worker state, target directory, safety marker, process name, and SafeWorker binary path checks pass. DemoSafe remains dry-run and only logs the intended action.

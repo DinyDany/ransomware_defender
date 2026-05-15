@@ -1,0 +1,13 @@
+bin/
+obj/
+TestResults/
+logs/
+artifacts/
+**/artifacts/
+.vs/
+.vscode/
+__pycache__/
+*.pyc
+.venv/
+ml-python/models/
+ml-python/data/
