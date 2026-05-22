@@ -1,4 +1,4 @@
-# ransomware_defender
+# Ransomware Defender
 
 Defensive ransomware-behavior research prototype for Windows. The project detects ransomware-like file activity from Sysmon events, scores SILRAD feature vectors through a local Python REST API, aggregates event-level ML evidence by process/window, and can trigger controlled lab response actions only in explicitly selected test profiles.
 
@@ -228,4 +228,4 @@ logs/runs/                         archived measurement outputs, ignored by git
 ```
 
 ## Beadási megjegyzések
-- Mérési logokat nem commitoltak, a `logs/` könyvtár `.gitignore` alatt van.
+- Mérési logok nem commitoltak, a `logs/` könyvtár `.gitignore` alatt van.
