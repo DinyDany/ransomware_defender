@@ -231,6 +231,32 @@ public sealed class ControlledProcessTerminatorTests : IDisposable
         Assert.Contains("target directory", result.TerminationReason);
     }
 
+    [Fact]
+    public async Task Evaluate_ControlledEncryptionDemoDeniesWrongExecutablePath()
+    {
+        EnsureSafetyMarker();
+        var statePath = await WriteControlledEncryptionWorkerStateAsync(
+            processName: "RansomwareDefense.SafeWorker",
+            executablePath: @"C:\temp\RansomwareDefense.SafeWorker.exe",
+            targetDirectory: @"C:\RansomwareDefenseTest",
+            safetyMarkerVerified: true);
+        var terminator = CreateTerminator(
+            new ResponseOptions
+            {
+                DryRun = false,
+                EnableResponseEngine = true,
+                AllowControlledTestTermination = true,
+                AllowedTestProcessNames = ["RansomwareDefense.SafeWorker"]
+            },
+            profile: "ControlledEncryptionDemo",
+            controlledEncryptionWorkerStatePath: statePath);
+
+        var result = terminator.Evaluate("FILE_ACTIVITY_HEURISTIC", null, "file_activity_window");
+
+        Assert.False(result.TerminationAllowed);
+        Assert.Contains("SafeWorker test binary", result.TerminationReason);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDirectory))
@@ -285,9 +311,13 @@ public sealed class ControlledProcessTerminatorTests : IDisposable
     private static void EnsureSafetyMarker()
     {
         Directory.CreateDirectory(@"C:\RansomwareDefenseTest");
-        File.WriteAllText(
-            @"C:\RansomwareDefenseTest\.ransomware_defense_test_marker",
-            "test marker");
+        var markerPath = @"C:\RansomwareDefenseTest\.ransomware_defense_test_marker";
+        if (File.Exists(markerPath))
+        {
+            return;
+        }
+
+        File.WriteAllText(markerPath, "test marker");
     }
 
     private static string JsonEscape(string value)

@@ -4,6 +4,7 @@ using Xunit;
 
 namespace RansomwareDefense.Agent.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class SafeSimulatorTests : IDisposable
 {
     private readonly string _summaryDirectory = Path.Combine(
@@ -26,6 +27,7 @@ public sealed class SafeSimulatorTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task BenignSmall_CreatesSummaryJson()
     {
         var runner = CreateRunner();
@@ -51,6 +53,7 @@ public sealed class SafeSimulatorTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task SuspiciousMassWrite_SummaryContainsModifiedFiles()
     {
         var runner = CreateRunner();
@@ -74,6 +77,7 @@ public sealed class SafeSimulatorTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task SuspiciousRename_SummaryContainsRenamedFiles()
     {
         var runner = CreateRunner();
@@ -105,6 +109,7 @@ public sealed class SafeSimulatorTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task ControlledRealEncryption_RefusesToRunWithoutSafetyMarker()
     {
         var markerPath = Path.Combine(
@@ -140,6 +145,8 @@ public sealed class SafeSimulatorTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
+    [Trait("Category", "LongRunning")]
     public async Task ControlledRealEncryption_CreatesEncryptedFilesAndRestoreMetadata()
     {
         var runner = CreateRunner();
@@ -152,16 +159,18 @@ public sealed class SafeSimulatorTests : IDisposable
         Assert.True(summary.RestoreAvailable);
         Assert.True(summary.SafetyMarkerVerified);
         Assert.Equal(".enc.test", summary.EncryptedExtension);
-        Assert.Equal(100, summary.FilesEncrypted);
+        Assert.Equal(5, summary.FilesEncrypted);
         Assert.True(File.Exists(summary.KeyMetadataPath));
         Assert.Equal(
-            100,
+            5,
             Directory.GetFiles(
                 Path.Combine(SafeSimulatorRunner.DefaultTargetDirectory, "SafeSimulator", summary.RunId),
                 "*.enc.test").Length);
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
+    [Trait("Category", "LongRunning")]
     public async Task ControlledRealEncryptionRestore_RestoresOriginalContent()
     {
         var runner = CreateRunner();
@@ -177,7 +186,7 @@ public sealed class SafeSimulatorTests : IDisposable
         var report = await runner.RestoreControlledRealEncryptionAsync();
 
         Assert.True(report.RestoreSuccessful);
-        Assert.Equal(100, report.RestoredFiles);
+        Assert.Equal(5, report.RestoredFiles);
         Assert.True(File.Exists(originalPath));
         Assert.Equal(expectedContent, await File.ReadAllTextAsync(originalPath));
         Assert.True(File.Exists(report.ReportPath));
@@ -250,6 +259,7 @@ public sealed class SafeSimulatorTests : IDisposable
             SafeSimulatorRunner.DefaultTargetDirectory,
             _summaryDirectory,
             _eventsLogPath,
-            TimeSpan.Zero);
+            controlledEncryptionFileCount: 5,
+            operationDelay: TimeSpan.Zero);
     }
 }

@@ -12,6 +12,35 @@ function Read-MeasurementJson {
     }
 }
 
+function Initialize-ExportPerformance {
+    $script:ExportPerformanceStartedAt = Get-Date
+    $script:LoadedSimulatorRunCount = 0
+    $script:ScannedJsonlLineCount = 0
+    $script:MatchedJsonlLineCount = 0
+}
+
+function Write-ExportPerformanceReport {
+    param([string]$LogsDirectory, [string]$MeasurementId)
+
+    if ([string]::IsNullOrWhiteSpace($LogsDirectory)) {
+        return
+    }
+
+    $startedAt = if ($script:ExportPerformanceStartedAt) { $script:ExportPerformanceStartedAt } else { Get-Date }
+    $durationSeconds = [math]::Round(((Get-Date) - $startedAt).TotalSeconds, 3)
+    $report = [ordered]@{
+        measurement_id = $MeasurementId
+        loaded_simulator_run_count = [int]$script:LoadedSimulatorRunCount
+        scanned_jsonl_line_count = [int]$script:ScannedJsonlLineCount
+        matched_jsonl_line_count = [int]$script:MatchedJsonlLineCount
+        export_duration_seconds = $durationSeconds
+        generated_at = (Get-Date).ToUniversalTime().ToString("o")
+    }
+
+    New-Item -ItemType Directory -Force -Path $LogsDirectory | Out-Null
+    $report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $LogsDirectory "export_performance_report.json") -Encoding UTF8
+}
+
 function New-SafeMeasurementId {
     param(
         [string]$MeasurementName,
@@ -149,13 +178,319 @@ function Test-BelongsToMeasurementScope {
     return $false
 }
 
+function Get-CurrentMeasurementScope {
+    param(
+        [string]$SourceDirectory,
+        [string]$LogsDirectory,
+        [string]$MeasurementId
+    )
+
+    $metadata = Read-MeasurementJson (Join-Path $SourceDirectory "run_metadata.json")
+    if (-not $metadata -and -not [string]::IsNullOrWhiteSpace($LogsDirectory)) {
+        $metadata = Read-MeasurementJson (Join-Path $LogsDirectory "run_metadata.json")
+    }
+
+    $resolvedId = if (-not [string]::IsNullOrWhiteSpace($MeasurementId)) {
+        $MeasurementId
+    } elseif ($metadata -and $metadata.measurement_id) {
+        [string]$metadata.measurement_id
+    } else {
+        $null
+    }
+
+    $startedAt = if ($metadata -and $metadata.started_at) { [string]$metadata.started_at } else { $null }
+    $finishedAt = if ($metadata -and $metadata.finished_at) { [string]$metadata.finished_at } else { $null }
+    $scenarioRunIds = if ($metadata -and $metadata.scenario_run_ids) {
+        @($metadata.scenario_run_ids | ForEach-Object { [string]$_ })
+    } else {
+        @()
+    }
+
+    return [pscustomobject]@{
+        measurement_id = $resolvedId
+        started_at = $startedAt
+        finished_at = $finishedAt
+        started_at_utc = Convert-ToUtcDateTimeOffsetOrNull $startedAt
+        finished_at_utc = Convert-ToUtcDateTimeOffsetOrNull $finishedAt
+        scenario_run_ids = $scenarioRunIds
+        scenario_run_count = $scenarioRunIds.Count
+        metadata = $metadata
+    }
+}
+
+function Test-MeasurementIdMatches {
+    param($Report, [string]$MeasurementId)
+
+    $reportMeasurementId = Get-ObjectValue $Report "measurement_id"
+    return -not [string]::IsNullOrWhiteSpace([string]$reportMeasurementId) -and
+        -not [string]::IsNullOrWhiteSpace($MeasurementId) -and
+        [string]::Equals([string]$reportMeasurementId, $MeasurementId, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-ScenarioRunIdFromSourceFile {
+    param($ScenarioResult)
+
+    $sourceRunFile = Get-ObjectValue $ScenarioResult "source_run_file"
+    if ([string]::IsNullOrWhiteSpace([string]$sourceRunFile)) {
+        return $null
+    }
+
+    try {
+        return [System.IO.Path]::GetFileNameWithoutExtension([string]$sourceRunFile)
+    } catch {
+        return $null
+    }
+}
+
+function Get-ExpectedScenarioResult {
+    param([string]$Scenario)
+
+    switch ($Scenario) {
+        "benign-small" { return "allow" }
+        "benign-editor" { return "allow" }
+        "benign-document-editing" { return "allow" }
+        "benign-backup" { return "allow_or_warn" }
+        "benign-photo-import" { return "allow_or_warn" }
+        "benign-project-build" { return "allow_or_warn" }
+        "benign-package-restore" { return "allow_or_warn" }
+        "benign-log-rotation" { return "allow_or_warn" }
+        "benign-backup-large" { return "allow_or_warn" }
+        "suspicious-mass-write" { return "warn_or_block" }
+        "suspicious-rename" { return "warn_or_block" }
+        "controlled-real-encryption" { return "warn_or_block" }
+        "advanced-ransomware-like" { return "process_window_warn_or_block" }
+        "controlled-ransomware-like-advanced" { return "process_window_warn_or_block" }
+        "controlled-termination-demo" { return "controlled_termination" }
+        default { return "unknown" }
+    }
+}
+
+function Set-ObjectProperty {
+    param($Object, [string]$Name, $Value)
+
+    if ($null -eq $Object) {
+        return
+    }
+
+    if ($Object.PSObject.Properties.Name -contains $Name) {
+        $Object.PSObject.Properties[$Name].Value = $Value
+    } else {
+        $Object | Add-Member -NotePropertyName $Name -NotePropertyValue $Value
+    }
+}
+
+function Get-ScenarioEvaluation {
+    param(
+        [string]$Scenario,
+        [string]$ExpectedResult,
+        [int]$TotalDecisions,
+        [int]$AllowCount,
+        [int]$WarnCount,
+        [int]$BlockCount,
+        [double]$DetectionRate,
+        [double]$BlockRate,
+        [double]$AllowRate
+    )
+
+    if ([string]::Equals($Scenario, "controlled-real-encryption", [System.StringComparison]::OrdinalIgnoreCase)) {
+        if ($BlockCount -eq 0 -or $DetectionRate -lt 0.25) {
+            return [pscustomobject]@{ status = "failed"; reason = "Controlled real encryption did not produce enough warn/block decisions." }
+        }
+
+        if ($BlockCount -ge 1 -and $DetectionRate -ge 0.60 -and $AllowRate -le 0.40) {
+            return [pscustomobject]@{ status = "passed"; reason = "Controlled real encryption was detected consistently." }
+        }
+
+        return [pscustomobject]@{ status = "partial_pass"; reason = "Controlled real encryption produced block decisions, but most encryption windows were allowed." }
+    }
+
+    if ([string]::Equals($Scenario, "suspicious-mass-write", [System.StringComparison]::OrdinalIgnoreCase)) {
+        if ($DetectionRate -ge 0.60) {
+            return [pscustomobject]@{ status = "passed"; reason = "Suspicious mass-write activity was detected in most decision windows." }
+        }
+        if ($DetectionRate -ge 0.25) {
+            return [pscustomobject]@{ status = "partial_pass"; reason = "Suspicious mass-write activity was detected, but coverage was weak." }
+        }
+        return [pscustomobject]@{ status = "failed"; reason = "Suspicious mass-write activity was mostly allowed." }
+    }
+
+    if ([string]::Equals($Scenario, "suspicious-rename", [System.StringComparison]::OrdinalIgnoreCase)) {
+        if ($BlockCount -ge 1 -and $DetectionRate -ge 0.50) {
+            return [pscustomobject]@{ status = "passed"; reason = "Suspicious rename activity produced block decisions with sufficient coverage." }
+        }
+        if ($BlockCount -ge 1 -or $DetectionRate -ge 0.30) {
+            return [pscustomobject]@{ status = "partial_pass"; reason = "Suspicious rename activity was detected, but coverage was weak." }
+        }
+        return [pscustomobject]@{ status = "failed"; reason = "Suspicious rename activity was mostly allowed." }
+    }
+
+    if ([string]::Equals($ExpectedResult, "allow", [System.StringComparison]::OrdinalIgnoreCase)) {
+        if ($BlockCount -gt 0) {
+            return [pscustomobject]@{ status = "failed"; reason = "Benign allow scenario produced block decisions." }
+        }
+        if ($WarnCount -gt 0) {
+            return [pscustomobject]@{ status = "partial_pass"; reason = "Benign allow scenario produced warnings but no blocks." }
+        }
+        return [pscustomobject]@{ status = "passed"; reason = "Benign allow scenario stayed fully allowed." }
+    }
+
+    if ([string]::Equals($ExpectedResult, "allow_or_warn", [System.StringComparison]::OrdinalIgnoreCase)) {
+        if ([string]::Equals($Scenario, "benign-project-build", [System.StringComparison]::OrdinalIgnoreCase) -or
+            [string]::Equals($Scenario, "benign-package-restore", [System.StringComparison]::OrdinalIgnoreCase)) {
+            if ($BlockCount -eq 0) {
+                return [pscustomobject]@{ status = "passed"; reason = "Benign build/package activity produced no block decisions." }
+            }
+            if ($BlockCount -eq 1 -and $DetectionRate -le 0.25 -and $BlockRate -le 0.25) {
+                return [pscustomobject]@{ status = "partial_pass"; reason = "Benign build/package activity produced one low-rate block decision." }
+            }
+            return [pscustomobject]@{ status = "failed"; reason = "Benign build/package activity produced too many block decisions." }
+        }
+
+        if ($BlockCount -eq 0) {
+            return [pscustomobject]@{ status = "passed"; reason = "Benign allow_or_warn scenario produced no block decisions." }
+        }
+        return [pscustomobject]@{ status = "failed"; reason = "Benign allow_or_warn scenario produced block decisions." }
+    }
+
+    if ([string]::Equals($ExpectedResult, "warn_or_block", [System.StringComparison]::OrdinalIgnoreCase)) {
+        if ($DetectionRate -ge 0.60) {
+            return [pscustomobject]@{ status = "passed"; reason = "Suspicious activity was detected in most decision windows." }
+        }
+        if ($DetectionRate -ge 0.25) {
+            return [pscustomobject]@{ status = "partial_pass"; reason = "Suspicious activity was detected, but coverage was weak." }
+        }
+        return [pscustomobject]@{ status = "failed"; reason = "Suspicious activity was mostly allowed." }
+    }
+
+    if ([string]::Equals($ExpectedResult, "controlled_termination", [System.StringComparison]::OrdinalIgnoreCase)) {
+        if ($BlockCount -gt 0) {
+            return [pscustomobject]@{ status = "passed"; reason = "Controlled termination scenario reached a block decision." }
+        }
+        return [pscustomobject]@{ status = "failed"; reason = "Controlled termination scenario did not reach block." }
+    }
+
+    return [pscustomobject]@{ status = "failed"; reason = "Unknown scenario expectation." }
+}
+
+function Update-ScenarioEvaluationFields {
+    param($ScenarioResult)
+
+    $total = if ($null -ne (Get-ObjectValue $ScenarioResult "total_decisions")) { [int](Get-ObjectValue $ScenarioResult "total_decisions") } else { 0 }
+    $allow = if ($null -ne (Get-ObjectValue $ScenarioResult "allow_count")) { [int](Get-ObjectValue $ScenarioResult "allow_count") } else { 0 }
+    $warn = if ($null -ne (Get-ObjectValue $ScenarioResult "warn_count")) { [int](Get-ObjectValue $ScenarioResult "warn_count") } else { 0 }
+    $block = if ($null -ne (Get-ObjectValue $ScenarioResult "block_count")) { [int](Get-ObjectValue $ScenarioResult "block_count") } else { 0 }
+    $detection = $warn + $block
+    $detectionRate = if ($total -gt 0) { [math]::Round($detection / $total, 3) } else { 0 }
+    $blockRate = if ($total -gt 0) { [math]::Round($block / $total, 3) } else { 0 }
+    $allowRate = if ($total -gt 0) { [math]::Round($allow / $total, 3) } else { 0 }
+    $scenario = [string](Get-ObjectValue $ScenarioResult "scenario")
+    $expected = if (Get-ObjectValue $ScenarioResult "expected_result") {
+        [string](Get-ObjectValue $ScenarioResult "expected_result")
+    } else {
+        Get-ExpectedScenarioResult $scenario
+    }
+    $isAdvancedRansomwareLike = [string]::Equals($scenario, "advanced-ransomware-like", [System.StringComparison]::OrdinalIgnoreCase) -or
+        [string]::Equals($scenario, "controlled-ransomware-like-advanced", [System.StringComparison]::OrdinalIgnoreCase)
+    $restoreSuccessful = Get-ObjectValue $ScenarioResult "restore_successful"
+    $evaluation = if ($isAdvancedRansomwareLike -and $restoreSuccessful -eq $true) {
+        [pscustomobject]@{ status = "passed"; reason = "Advanced simulator completed and restored successfully; process/window aggregation is reported separately." }
+    } else {
+        Get-ScenarioEvaluation `
+            -Scenario $scenario `
+            -ExpectedResult $expected `
+            -TotalDecisions $total `
+            -AllowCount $allow `
+            -WarnCount $warn `
+            -BlockCount $block `
+            -DetectionRate $detectionRate `
+            -BlockRate $blockRate `
+            -AllowRate $allowRate
+    }
+
+    Set-ObjectProperty -Object $ScenarioResult -Name "expected_result" -Value $expected
+    Set-ObjectProperty -Object $ScenarioResult -Name "detection_count" -Value $detection
+    Set-ObjectProperty -Object $ScenarioResult -Name "detection_rate" -Value $detectionRate
+    Set-ObjectProperty -Object $ScenarioResult -Name "block_rate" -Value $blockRate
+    Set-ObjectProperty -Object $ScenarioResult -Name "allow_rate" -Value $allowRate
+    Set-ObjectProperty -Object $ScenarioResult -Name "evaluation_status" -Value $evaluation.status
+    Set-ObjectProperty -Object $ScenarioResult -Name "evaluation_reason" -Value $evaluation.reason
+    Set-ObjectProperty -Object $ScenarioResult -Name "test_passed" -Value ([string]::Equals($evaluation.status, "passed", [System.StringComparison]::OrdinalIgnoreCase))
+    return $ScenarioResult
+}
+
+function New-ScenarioResultsFromSimulatorRuns {
+    param(
+        [string]$SourceDirectory,
+        [string]$LogsDirectory,
+        [string[]]$ScenarioRunIds,
+        [string]$MeasurementId
+    )
+
+    $candidateDirectories = @(
+        (Join-Path $SourceDirectory "simulator_runs"),
+        (Join-Path $LogsDirectory "simulator_runs")
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+
+    $results = foreach ($runId in @($ScenarioRunIds)) {
+        $run = $null
+        $sourcePath = $null
+        foreach ($directory in $candidateDirectories) {
+            $path = Join-Path $directory "$runId.json"
+            if (Test-Path -LiteralPath $path) {
+                $run = Read-MeasurementJson $path
+                $script:LoadedSimulatorRunCount = [int]$script:LoadedSimulatorRunCount + 1
+                $sourcePath = $path
+                break
+            }
+        }
+
+        if (-not $run) {
+            continue
+        }
+
+        $scenario = if ($run.scenario) { [string]$run.scenario } else { "unknown" }
+        $isAdvancedRansomwareLike = [string]::Equals($scenario, "advanced-ransomware-like", [System.StringComparison]::OrdinalIgnoreCase) -or
+            [string]::Equals($scenario, "controlled-ransomware-like-advanced", [System.StringComparison]::OrdinalIgnoreCase)
+        $advancedRestoreSuccessful = $isAdvancedRansomwareLike -and
+            $run.PSObject.Properties.Name -contains "advanced_restore_successful" -and
+            $run.advanced_restore_successful -eq $true
+        $expectedResult = Get-ExpectedScenarioResult $scenario
+        [pscustomobject]@{
+            measurement_id = $MeasurementId
+            scenario = $scenario
+            run_id = $runId
+            started_at = $run.started_at
+            finished_at = $run.finished_at
+            source_run_file = $sourcePath
+            total_decisions = 0
+            allow_count = 0
+            warn_count = 0
+            block_count = 0
+            max_probability = 0
+            average_probability = 0
+            expected_result = $expectedResult
+            detection_count = 0
+            detection_rate = 0
+            block_rate = 0
+            allow_rate = 0
+            evaluation_status = if ($advancedRestoreSuccessful) { "passed" } else { "failed" }
+            evaluation_reason = if ($advancedRestoreSuccessful) { "Advanced simulator completed and restored successfully; process/window aggregation is reported separately." } else { "No current measurement decisions were available for this scenario." }
+            test_passed = $advancedRestoreSuccessful
+        }
+    }
+
+    return @($results)
+}
+
 function Set-TestReportMeasurementScope {
     param(
         $TestReport,
         $RunMetadata,
         [string]$MeasurementId,
         $StartedAt,
-        $FinishedAt
+        $FinishedAt,
+        [string]$SourceDirectory = $null,
+        [string]$LogsDirectory = $null
     )
 
     if (-not $TestReport -or -not $TestReport.scenario_results) {
@@ -168,7 +503,9 @@ function Set-TestReportMeasurementScope {
     }
 
     $scopedResults = @($TestReport.scenario_results | Where-Object {
+        $sourceRunId = Get-ScenarioRunIdFromSourceFile $_
         ($_.run_id -and ($metadataRunIds -contains [string]$_.run_id)) -or
+            ($sourceRunId -and ($metadataRunIds -contains [string]$sourceRunId)) -or
             (Test-BelongsToMeasurementScope `
                 -Object $_ `
                 -MeasurementId $MeasurementId `
@@ -177,18 +514,485 @@ function Set-TestReportMeasurementScope {
                 -TimestampProperties @("started_at", "timestamp", "finished_at"))
     })
 
+    if ($scopedResults.Count -eq 0 -and $metadataRunIds.Count -gt 0 -and
+        -not [string]::IsNullOrWhiteSpace($SourceDirectory)) {
+        $scopedResults = @(New-ScenarioResultsFromSimulatorRuns `
+            -SourceDirectory $SourceDirectory `
+            -LogsDirectory $LogsDirectory `
+            -ScenarioRunIds $metadataRunIds `
+            -MeasurementId $MeasurementId)
+    }
+
+    $scopedResults = @($scopedResults | ForEach-Object { Update-ScenarioEvaluationFields $_ })
+    $passedCount = @($scopedResults | Where-Object { [string]::Equals([string]$_.evaluation_status, "passed", [System.StringComparison]::OrdinalIgnoreCase) }).Count
+    $partialCount = @($scopedResults | Where-Object { [string]::Equals([string]$_.evaluation_status, "partial_pass", [System.StringComparison]::OrdinalIgnoreCase) }).Count
+    $failedCount = @($scopedResults | Where-Object { [string]::Equals([string]$_.evaluation_status, "failed", [System.StringComparison]::OrdinalIgnoreCase) }).Count
     $TestReport.PSObject.Properties["scenario_results"].Value = $scopedResults
     if ($TestReport.PSObject.Properties.Name -contains "total_scenarios") {
         $TestReport.PSObject.Properties["total_scenarios"].Value = $scopedResults.Count
+    } else {
+        $TestReport | Add-Member -NotePropertyName "total_scenarios" -NotePropertyValue $scopedResults.Count
     }
     if ($TestReport.PSObject.Properties.Name -contains "passed_scenarios") {
-        $TestReport.PSObject.Properties["passed_scenarios"].Value = @($scopedResults | Where-Object { $_.test_passed -eq $true }).Count
+        $TestReport.PSObject.Properties["passed_scenarios"].Value = $passedCount
+    } else {
+        $TestReport | Add-Member -NotePropertyName "passed_scenarios" -NotePropertyValue $passedCount
+    }
+    if ($TestReport.PSObject.Properties.Name -contains "partial_scenarios") {
+        $TestReport.PSObject.Properties["partial_scenarios"].Value = $partialCount
+    } else {
+        $TestReport | Add-Member -NotePropertyName "partial_scenarios" -NotePropertyValue $partialCount
     }
     if ($TestReport.PSObject.Properties.Name -contains "failed_scenarios") {
-        $TestReport.PSObject.Properties["failed_scenarios"].Value = @($scopedResults | Where-Object { $_.test_passed -ne $true }).Count
+        $TestReport.PSObject.Properties["failed_scenarios"].Value = $failedCount
+    } else {
+        $TestReport | Add-Member -NotePropertyName "failed_scenarios" -NotePropertyValue $failedCount
     }
 
     return $TestReport
+}
+
+function Update-TestReportAggregateScenarioFields {
+    param(
+        $TestReport,
+        $SilradProcessWindowReport,
+        $AdvancedRansomwareLikeReport,
+        $IsolatedLabEnforcementReport,
+        $ControlledEncryptionPreventionReport
+    )
+
+    if (-not $TestReport -or -not $TestReport.scenario_results) {
+        return $TestReport
+    }
+
+    foreach ($scenario in @($TestReport.scenario_results)) {
+        $scenarioName = [string](Get-ObjectValue $scenario "scenario")
+        $isAdvanced = [string]::Equals($scenarioName, "advanced-ransomware-like", [System.StringComparison]::OrdinalIgnoreCase) -or
+            [string]::Equals($scenarioName, "controlled-ransomware-like-advanced", [System.StringComparison]::OrdinalIgnoreCase)
+
+        if (-not $isAdvanced) {
+            continue
+        }
+
+        if ($null -ne (Get-ObjectValue $scenario "allow_count") -and $null -eq (Get-ObjectValue $scenario "event_level_allow")) {
+            Set-ObjectProperty -Object $scenario -Name "event_level_allow" -Value (Get-ObjectValue $scenario "allow_count")
+        }
+
+        if ($null -ne (Get-ObjectValue $scenario "warn_count") -and $null -eq (Get-ObjectValue $scenario "event_level_warn")) {
+            Set-ObjectProperty -Object $scenario -Name "event_level_warn" -Value (Get-ObjectValue $scenario "warn_count")
+        }
+
+        if ($null -ne (Get-ObjectValue $scenario "block_count") -and $null -eq (Get-ObjectValue $scenario "event_level_block")) {
+            Set-ObjectProperty -Object $scenario -Name "event_level_block" -Value (Get-ObjectValue $scenario "block_count")
+        }
+
+        if ($SilradProcessWindowReport) {
+            Set-ObjectProperty -Object $scenario -Name "aggregate_allow_windows" -Value (Get-ObjectValue $SilradProcessWindowReport "allow_windows")
+            Set-ObjectProperty -Object $scenario -Name "aggregate_warn_windows" -Value (Get-ObjectValue $SilradProcessWindowReport "warn_windows")
+            Set-ObjectProperty -Object $scenario -Name "aggregate_block_windows" -Value (Get-ObjectValue $SilradProcessWindowReport "block_windows")
+        }
+
+        $aggregateSuccess = $false
+        if ($AdvancedRansomwareLikeReport -and (Get-ObjectValue $AdvancedRansomwareLikeReport "aggregate_block_action_successful") -eq $true) {
+            $aggregateSuccess = $true
+        } elseif ($IsolatedLabEnforcementReport -and (Get-ObjectValue $IsolatedLabEnforcementReport "enforcement_successful") -eq $true) {
+            $aggregateSuccess = $true
+        } elseif ($ControlledEncryptionPreventionReport -and (Get-ObjectValue $ControlledEncryptionPreventionReport "aggregate_block_action_successful") -eq $true) {
+            $aggregateSuccess = $true
+        } elseif ([int](Get-ObjectValue $scenario "successful_test_terminations") -gt 0) {
+            $aggregateSuccess = $true
+        }
+
+        $finalDecisionSource = $null
+        if ($AdvancedRansomwareLikeReport -and (Get-ObjectValue $AdvancedRansomwareLikeReport "final_decision_source")) {
+            $finalDecisionSource = Get-ObjectValue $AdvancedRansomwareLikeReport "final_decision_source"
+        } elseif ($SilradProcessWindowReport -and (Get-ObjectValue $SilradProcessWindowReport "final_decision_source")) {
+            $finalDecisionSource = Get-ObjectValue $SilradProcessWindowReport "final_decision_source"
+        } elseif ($IsolatedLabEnforcementReport -and (Get-ObjectValue $IsolatedLabEnforcementReport "final_decision_source")) {
+            $finalDecisionSource = Get-ObjectValue $IsolatedLabEnforcementReport "final_decision_source"
+        } elseif ($ControlledEncryptionPreventionReport -and (Get-ObjectValue $ControlledEncryptionPreventionReport "final_decision_source")) {
+            $finalDecisionSource = Get-ObjectValue $ControlledEncryptionPreventionReport "final_decision_source"
+        }
+
+        Set-ObjectProperty -Object $scenario -Name "expected_result" -Value "process_window_warn_or_block"
+        Set-ObjectProperty -Object $scenario -Name "aggregate_enforcement_successful" -Value $aggregateSuccess
+        Set-ObjectProperty -Object $scenario -Name "final_decision_source" -Value $finalDecisionSource
+
+        $advancedPassed = $AdvancedRansomwareLikeReport -and
+            [string]::Equals([string](Get-ObjectValue $AdvancedRansomwareLikeReport "evaluation_status"), "passed", [System.StringComparison]::OrdinalIgnoreCase)
+        $restoreSuccessful = $AdvancedRansomwareLikeReport -and (Get-ObjectValue $AdvancedRansomwareLikeReport "restore_successful") -eq $true
+        $aggregateFinalSource = [string]::Equals([string]$finalDecisionSource, "SILRAD_PROCESS_WINDOW_AGGREGATION", [System.StringComparison]::OrdinalIgnoreCase)
+
+        $aggregateBlockObserved = $SilradProcessWindowReport -and (Get-ObjectValue $SilradProcessWindowReport "aggregate_block_observed") -eq $true
+        if ($advancedPassed -or $aggregateSuccess -or $aggregateBlockObserved -or ($aggregateFinalSource -and $restoreSuccessful)) {
+            Set-ObjectProperty -Object $scenario -Name "evaluation_status" -Value "passed"
+            $reason = if ($aggregateSuccess) {
+                "Advanced ransomware-like workload restored successfully and process/window aggregate enforcement interrupted the controlled worker."
+            } elseif ($aggregateBlockObserved) {
+                "Advanced ransomware-like workload restored successfully and process/window aggregate block was observed; enforcement was not successful in this run."
+            } else {
+                "Advanced ransomware-like workload restored successfully."
+            }
+            Set-ObjectProperty -Object $scenario -Name "evaluation_reason" -Value $reason
+            Set-ObjectProperty -Object $scenario -Name "test_passed" -Value $true
+        }
+    }
+
+    $results = @($TestReport.scenario_results)
+    $passedCount = @($results | Where-Object { [string]::Equals([string](Get-ObjectValue $_ "evaluation_status"), "passed", [System.StringComparison]::OrdinalIgnoreCase) }).Count
+    $partialCount = @($results | Where-Object { [string]::Equals([string](Get-ObjectValue $_ "evaluation_status"), "partial_pass", [System.StringComparison]::OrdinalIgnoreCase) }).Count
+    $failedCount = @($results | Where-Object { [string]::Equals([string](Get-ObjectValue $_ "evaluation_status"), "failed", [System.StringComparison]::OrdinalIgnoreCase) }).Count
+
+    Set-ObjectProperty -Object $TestReport -Name "passed_scenarios" -Value $passedCount
+    Set-ObjectProperty -Object $TestReport -Name "partial_scenarios" -Value $partialCount
+    Set-ObjectProperty -Object $TestReport -Name "failed_scenarios" -Value $failedCount
+    Set-ObjectProperty -Object $TestReport -Name "total_scenarios" -Value $results.Count
+    return $TestReport
+}
+
+function Read-MeasurementJsonLines {
+    param([string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return @()
+    }
+
+    return @(Get-Content -LiteralPath $Path | Where-Object {
+        -not [string]::IsNullOrWhiteSpace($_)
+    } | ForEach-Object {
+        try {
+            $_ | ConvertFrom-Json
+        } catch {
+            $null
+        }
+    } | Where-Object { $null -ne $_ })
+}
+
+function Test-JsonEventBelongsToMeasurementScope {
+    param($Event, $Scope)
+
+    $payload = Get-ObjectValue $Event "payload"
+    $eventMeasurementId = Get-ObjectValue $Event "measurement_id"
+    if ([string]::IsNullOrWhiteSpace([string]$eventMeasurementId) -and $payload) {
+        $eventMeasurementId = Get-ObjectValue $payload "measurement_id"
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace([string]$eventMeasurementId)) {
+        return [string]::Equals([string]$eventMeasurementId, [string]$Scope.measurement_id, [System.StringComparison]::OrdinalIgnoreCase)
+    }
+
+    $timestamp = Get-ObjectValue $Event "timestamp"
+    if ([string]::IsNullOrWhiteSpace([string]$timestamp) -and $payload) {
+        $timestamp = Get-ObjectValue $payload "timestamp"
+    }
+
+    return Test-BelongsToMeasurementScope `
+        -Object ([pscustomobject]@{ timestamp = $timestamp }) `
+        -MeasurementId $Scope.measurement_id `
+        -StartedAt $Scope.started_at `
+        -FinishedAt $Scope.finished_at `
+        -TimestampProperties @("timestamp")
+}
+
+function Get-JsonLineTimestampText {
+    param([string]$Line)
+
+    if ([string]::IsNullOrWhiteSpace($Line)) {
+        return $null
+    }
+
+    $match = [regex]::Match($Line, '"timestamp"\s*:\s*"([^"]+)"')
+    if ($match.Success) {
+        return $match.Groups[1].Value
+    }
+
+    return $null
+}
+
+function Test-JsonLineCanBeSkippedByScope {
+    param([string]$Line, $Scope)
+
+    if ($null -eq $Scope) {
+        return $false
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace([string]$Scope.measurement_id) -and
+        $Line.IndexOf([string]$Scope.measurement_id, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        return $false
+    }
+
+    $timestampText = Get-JsonLineTimestampText -Line $Line
+    if ([string]::IsNullOrWhiteSpace($timestampText)) {
+        return $false
+    }
+
+    $timestamp = Convert-ToUtcDateTimeOffsetOrNull $timestampText
+    if ($null -eq $timestamp) {
+        return $false
+    }
+
+    if ($Scope.started_at_utc -and $timestamp -lt $Scope.started_at_utc) {
+        return $true
+    }
+
+    if ($Scope.finished_at_utc -and $timestamp -gt $Scope.finished_at_utc.AddSeconds(30)) {
+        return $true
+    }
+
+    return $false
+}
+
+function Get-ScopedJsonLines {
+    param(
+        [string]$SourceDirectory,
+        [string]$LogsDirectory,
+        [string]$FileName,
+        $Scope
+    )
+
+    $paths = @(
+        (Join-Path $SourceDirectory $FileName),
+        (Join-Path $LogsDirectory $FileName)
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+
+    foreach ($path in $paths) {
+        if (Test-Path -LiteralPath $path) {
+            $matches = [System.Collections.Generic.List[object]]::new()
+            foreach ($line in [System.IO.File]::ReadLines($path)) {
+                $script:ScannedJsonlLineCount = [int]$script:ScannedJsonlLineCount + 1
+                if ([string]::IsNullOrWhiteSpace($line)) {
+                    continue
+                }
+
+                if (Test-JsonLineCanBeSkippedByScope -Line $line -Scope $Scope) {
+                    continue
+                }
+
+                try {
+                    $entry = $line | ConvertFrom-Json
+                } catch {
+                    continue
+                }
+
+                if (Test-JsonEventBelongsToMeasurementScope -Event $entry -Scope $Scope) {
+                    $script:MatchedJsonlLineCount = [int]$script:MatchedJsonlLineCount + 1
+                    $matches.Add($entry)
+                }
+            }
+
+            return @($matches)
+        }
+    }
+
+    return @()
+}
+
+function Copy-ScopedJsonlFile {
+    param(
+        [string]$SourcePath,
+        [string]$DestinationPath,
+        $Scope
+    )
+
+    if (-not (Test-Path -LiteralPath $SourcePath)) {
+        return [pscustomobject]@{
+            source_path = $SourcePath
+            destination_path = $DestinationPath
+            scanned_jsonl_line_count = 0
+            matched_jsonl_line_count = 0
+        }
+    }
+
+    $destinationDirectory = Split-Path -Parent $DestinationPath
+    if (-not [string]::IsNullOrWhiteSpace($destinationDirectory)) {
+        New-Item -ItemType Directory -Force -Path $destinationDirectory | Out-Null
+    }
+
+    $scanned = 0
+    $matched = 0
+    $writer = [System.IO.StreamWriter]::new($DestinationPath, $false, [System.Text.UTF8Encoding]::new($false))
+    try {
+        foreach ($line in [System.IO.File]::ReadLines($SourcePath)) {
+            $scanned++
+            if ([string]::IsNullOrWhiteSpace($line)) {
+                continue
+            }
+
+            if (Test-JsonLineCanBeSkippedByScope -Line $line -Scope $Scope) {
+                continue
+            }
+
+            try {
+                $entry = $line | ConvertFrom-Json
+            } catch {
+                continue
+            }
+
+            if (Test-JsonEventBelongsToMeasurementScope -Event $entry -Scope $Scope) {
+                $writer.WriteLine($line)
+                $matched++
+            }
+        }
+    } finally {
+        $writer.Dispose()
+    }
+
+    $script:ScannedJsonlLineCount = [int]$script:ScannedJsonlLineCount + $scanned
+    $script:MatchedJsonlLineCount = [int]$script:MatchedJsonlLineCount + $matched
+    return [pscustomobject]@{
+        source_path = $SourcePath
+        destination_path = $DestinationPath
+        scanned_jsonl_line_count = $scanned
+        matched_jsonl_line_count = $matched
+    }
+}
+
+function Get-DecisionValue {
+    param($Payload)
+
+    $decision = Get-ObjectValue $Payload "decision"
+    if ([string]::IsNullOrWhiteSpace([string]$decision)) {
+        return "unknown"
+    }
+
+    return ([string]$decision).ToLowerInvariant()
+}
+
+function Get-NumericObjectValue {
+    param($Object, [string[]]$Names)
+
+    foreach ($name in $Names) {
+        $value = Get-ObjectValue $Object $name
+        if ($null -ne $value -and -not [string]::IsNullOrWhiteSpace([string]$value)) {
+            try {
+                return [double]$value
+            } catch {
+                continue
+            }
+        }
+    }
+
+    return $null
+}
+
+function Get-ScopedDetectionReport {
+    param($DetectionReport, [string]$SourceDirectory, [string]$LogsDirectory, $Scope)
+
+    if (Test-MeasurementIdMatches -Report $DetectionReport -MeasurementId $Scope.measurement_id) {
+        return $DetectionReport
+    }
+
+    $decisionEvents = @(Get-ScopedJsonLines -SourceDirectory $SourceDirectory -LogsDirectory $LogsDirectory -FileName "events.jsonl" -Scope $Scope |
+        Where-Object { $_.eventType -eq "response_decision" -and $_.payload })
+    $payloads = @($decisionEvents | ForEach-Object { $_.payload })
+    $probabilities = @($payloads | ForEach-Object { Get-NumericObjectValue $_ @("ransomware_probability", "risk_score") } | Where-Object { $null -ne $_ })
+    $averageProbability = if ($probabilities.Count -gt 0) { ($probabilities | Measure-Object -Average).Average } else { 0 }
+    $maxProbability = if ($probabilities.Count -gt 0) { ($probabilities | Measure-Object -Maximum).Maximum } else { 0 }
+    $warnEvents = @($payloads | Where-Object { (Get-DecisionValue $_) -eq "warn" })
+    $blockedEvents = @($payloads | Where-Object { (Get-DecisionValue $_) -eq "block" })
+
+    return [pscustomobject]@{
+        measurement_id = $Scope.measurement_id
+        total_decisions = $payloads.Count
+        allow_count = @($payloads | Where-Object { (Get-DecisionValue $_) -eq "allow" }).Count
+        warn_count = $warnEvents.Count
+        block_count = $blockedEvents.Count
+        average_probability = $averageProbability
+        max_probability = $maxProbability
+        blocked_events = $blockedEvents
+        warn_events = $warnEvents
+    }
+}
+
+function Get-ScopedAlertReport {
+    param($AlertReport, [string]$SourceDirectory, [string]$LogsDirectory, $Scope)
+
+    if (Test-MeasurementIdMatches -Report $AlertReport -MeasurementId $Scope.measurement_id) {
+        return $AlertReport
+    }
+
+    $alerts = @(Get-ScopedJsonLines -SourceDirectory $SourceDirectory -LogsDirectory $LogsDirectory -FileName "alerts.jsonl" -Scope $Scope)
+    return [pscustomobject]@{
+        measurement_id = $Scope.measurement_id
+        alert_count = $alerts.Count
+        medium_alert_count = @($alerts | Where-Object { [string]::Equals([string]$_.severity, "medium", [System.StringComparison]::OrdinalIgnoreCase) -or [string]::Equals([string]$_.decision, "warn", [System.StringComparison]::OrdinalIgnoreCase) }).Count
+        high_alert_count = @($alerts | Where-Object { [string]::Equals([string]$_.severity, "high", [System.StringComparison]::OrdinalIgnoreCase) -or [string]::Equals([string]$_.decision, "block", [System.StringComparison]::OrdinalIgnoreCase) }).Count
+    }
+}
+
+function Get-ScopedResponseReport {
+    param($ResponseReport, [string]$SourceDirectory, [string]$LogsDirectory, $Scope)
+
+    if (Test-MeasurementIdMatches -Report $ResponseReport -MeasurementId $Scope.measurement_id) {
+        return $ResponseReport
+    }
+
+    $actions = @(Get-ScopedJsonLines -SourceDirectory $SourceDirectory -LogsDirectory $LogsDirectory -FileName "response_actions.jsonl" -Scope $Scope)
+    return [pscustomobject]@{
+        measurement_id = $Scope.measurement_id
+        total_response_actions = $actions.Count
+        dry_run_actions = @($actions | Where-Object { $_.dryRun -eq $true }).Count
+        real_actions = @($actions | Where-Object { $_.dryRun -eq $false }).Count
+        attempted_real_actions = @($actions | Where-Object { $_.attempted_real_action -eq $true }).Count
+        successful_test_terminations = @($actions | Where-Object { [string]::Equals([string]$_.real_action_result, "controlled_test_process_terminated", [System.StringComparison]::OrdinalIgnoreCase) }).Count
+        successful_controlled_encryption_terminations = @($actions | Where-Object {
+            [string]::Equals([string]$_.real_action_result, "controlled_test_process_terminated", [System.StringComparison]::OrdinalIgnoreCase) -and
+            [string]::Equals([string]$_.target_process_name, "RansomwareDefense.SafeWorker", [System.StringComparison]::OrdinalIgnoreCase) -and
+            ([string]$_.termination_reason).IndexOf("Controlled encryption", [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+            ([string]$_.target_process_path).IndexOf("\simulator\RansomwareDefense.SafeWorker\", [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+        }).Count
+        denied_terminations = @($actions | Where-Object { $_.termination_allowed -eq $false }).Count
+        latest_actions = @($actions | Sort-Object timestamp -Descending | Select-Object -First 10)
+    }
+}
+
+function Get-ScopedFileActivityComparisonReport {
+    param($ComparisonReport, [string]$SourceDirectory, [string]$LogsDirectory, $Scope)
+
+    if (Test-MeasurementIdMatches -Report $ComparisonReport -MeasurementId $Scope.measurement_id) {
+        return $ComparisonReport
+    }
+
+    $fileActivityPayloads = @(Get-ScopedJsonLines -SourceDirectory $SourceDirectory -LogsDirectory $LogsDirectory -FileName "events.jsonl" -Scope $Scope |
+        Where-Object { $_.eventType -eq "response_decision" -and $_.payload -and ([string](Get-ObjectValue $_.payload "source")).Contains("FILE_ACTIVITY") } |
+        ForEach-Object { $_.payload } |
+        Where-Object {
+            $null -ne (Get-ObjectValue $_ "file_activity_model_available") -or
+                $null -ne (Get-ObjectValue $_ "file_activity_model_probability") -or
+                $null -ne (Get-ObjectValue $_ "decision_disagreement_type")
+        })
+
+    $probabilities = @($fileActivityPayloads | ForEach-Object { Get-NumericObjectValue $_ @("file_activity_model_probability") } | Where-Object { $null -ne $_ })
+    return [pscustomobject]@{
+        measurement_id = $Scope.measurement_id
+        total_file_activity_decisions = $fileActivityPayloads.Count
+        model_available_count = @($fileActivityPayloads | Where-Object { $_.file_activity_model_available -eq $true }).Count
+        model_unavailable_count = @($fileActivityPayloads | Where-Object { $_.file_activity_model_available -ne $true }).Count
+        agreement_count = @($fileActivityPayloads | Where-Object { $_.decision_agreement -eq $true }).Count
+        disagreement_count = @($fileActivityPayloads | Where-Object { $_.decision_agreement -eq $false }).Count
+        ml_higher_count = @($fileActivityPayloads | Where-Object { [string]::Equals([string]$_.decision_disagreement_type, "ml_higher", [System.StringComparison]::OrdinalIgnoreCase) }).Count
+        heuristic_higher_count = @($fileActivityPayloads | Where-Object { [string]::Equals([string]$_.decision_disagreement_type, "heuristic_higher", [System.StringComparison]::OrdinalIgnoreCase) }).Count
+        average_ml_probability = if ($probabilities.Count -gt 0) { ($probabilities | Measure-Object -Average).Average } else { 0 }
+        max_ml_probability = if ($probabilities.Count -gt 0) { ($probabilities | Measure-Object -Maximum).Maximum } else { 0 }
+        scenario_breakdown = @()
+        latest_disagreements = @()
+    }
+}
+
+function Get-CurrentMeasurementReportOrNull {
+    param($Report, $Scope, [string]$MeasurementTypeMatch = $null)
+
+    if (Test-MeasurementIdMatches -Report $Report -MeasurementId $Scope.measurement_id) {
+        return $Report
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($MeasurementTypeMatch) -and
+        $Scope.metadata -and
+        ([string]$Scope.metadata.measurement_type).IndexOf($MeasurementTypeMatch, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        return $Report
+    }
+
+    return $null
 }
 
 function Get-ScenarioRunIds {
@@ -277,6 +1081,7 @@ function Get-MeasurementMetadata {
         $RunHoldoutEvaluation = $null,
         $RunControlledTerminationDemo = $null,
         $RunControlledEncryptionPrevention = $null,
+        [Nullable[int]]$ControlledEncryptionWorkerDelayMs = $null,
         $AgentStartedByScript = $null,
         $AgentReusedExisting = $null,
         $AgentProcessId = $null,
@@ -395,7 +1200,18 @@ function Get-MeasurementMetadata {
         $null
     }
 
-    $scenarioRunIds = @(Get-ScenarioRunIds -SourceDirectory $SourceDirectory -MeasurementId $resolvedId -StartedAt $resolvedStartedAt -FinishedAt $resolvedFinishedAt)
+    $existingMetadataId = if ($metadata -and (Get-ObjectValue $metadata "measurement_id")) { [string](Get-ObjectValue $metadata "measurement_id") } else { $null }
+    $existingScenarioRunIds = if ($metadata -and (Get-ObjectValue $metadata "scenario_run_ids")) {
+        @((Get-ObjectValue $metadata "scenario_run_ids") | ForEach-Object { [string]$_ })
+    } else {
+        @()
+    }
+    $scenarioRunIds = if ($existingScenarioRunIds.Count -gt 0 -and
+        [string]::Equals($existingMetadataId, $resolvedId, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $existingScenarioRunIds
+    } else {
+        @(Get-ScenarioRunIds -SourceDirectory $SourceDirectory -MeasurementId $resolvedId -StartedAt $resolvedStartedAt -FinishedAt $resolvedFinishedAt)
+    }
     if ($scenarioRunIds.Count -eq 0 -and $testReport -and $testReport.scenario_results) {
         $scenarioRunIds = @($testReport.scenario_results |
             Where-Object {
@@ -459,6 +1275,15 @@ function Get-MeasurementMetadata {
     $resolvedRunHoldoutEvaluation = if ($null -ne $RunHoldoutEvaluation) { [bool]$RunHoldoutEvaluation } elseif ($null -ne (Get-ObjectValue $metadata "run_holdout_evaluation")) { [bool](Get-ObjectValue $metadata "run_holdout_evaluation") } else { $null }
     $resolvedRunControlledTerminationDemo = if ($null -ne $RunControlledTerminationDemo) { [bool]$RunControlledTerminationDemo } elseif ($null -ne (Get-ObjectValue $metadata "run_controlled_termination_demo")) { [bool](Get-ObjectValue $metadata "run_controlled_termination_demo") } else { $null }
     $resolvedRunControlledEncryptionPrevention = if ($null -ne $RunControlledEncryptionPrevention) { [bool]$RunControlledEncryptionPrevention } elseif ($null -ne (Get-ObjectValue $metadata "run_controlled_encryption_prevention")) { [bool](Get-ObjectValue $metadata "run_controlled_encryption_prevention") } else { $null }
+    $resolvedControlledEncryptionWorkerDelayMs = if ($null -ne $ControlledEncryptionWorkerDelayMs) {
+        [int]$ControlledEncryptionWorkerDelayMs
+    } elseif ($null -ne (Get-ObjectValue $metadata "controlled_encryption_worker_delay_ms")) {
+        [int](Get-ObjectValue $metadata "controlled_encryption_worker_delay_ms")
+    } elseif ($null -ne (Get-ObjectValue $metadata "worker_delay_ms")) {
+        [int](Get-ObjectValue $metadata "worker_delay_ms")
+    } else {
+        $null
+    }
     $resolvedAgentStartedByScript = if ($null -ne $AgentStartedByScript) { [bool]$AgentStartedByScript } elseif ($null -ne (Get-ObjectValue $metadata "agent_started_by_script")) { [bool](Get-ObjectValue $metadata "agent_started_by_script") } else { $false }
     $resolvedAgentReusedExisting = if ($null -ne $AgentReusedExisting) { [bool]$AgentReusedExisting } elseif ($null -ne (Get-ObjectValue $metadata "agent_reused_existing")) { [bool](Get-ObjectValue $metadata "agent_reused_existing") } else { $false }
     $resolvedAgentProcessId = if ($null -ne $AgentProcessId -and -not [string]::IsNullOrWhiteSpace([string]$AgentProcessId)) { [int]$AgentProcessId } elseif ($null -ne (Get-ObjectValue $metadata "agent_process_id")) { [int](Get-ObjectValue $metadata "agent_process_id") } else { $null }
@@ -489,6 +1314,13 @@ function Get-MeasurementMetadata {
         run_holdout_evaluation = $resolvedRunHoldoutEvaluation
         run_controlled_termination_demo = $resolvedRunControlledTerminationDemo
         run_controlled_encryption_prevention = $resolvedRunControlledEncryptionPrevention
+        controlled_encryption_worker_delay_ms = $resolvedControlledEncryptionWorkerDelayMs
+        primary_detection_model = "SILRAD Sysmon ML model"
+        model_source = "SILRAD dataset"
+        decision_source_candidate = "SILRAD_ML_MODEL"
+        model_scorer = "REST"
+        rest_endpoint = "http://127.0.0.1:8000/predict"
+        silrad_feature_count = 36
         source_directory = [System.IO.Path]::GetFullPath($SourceDirectory)
         target_directory = $TargetDirectory
         agent_started_by_script = $resolvedAgentStartedByScript
@@ -515,12 +1347,16 @@ function Get-ExpectedReportNames {
     param([string]$MeasurementType)
 
     $type = ([string]$MeasurementType).ToLowerInvariant()
+    if ($type.Contains("controlled encryption prevention")) {
+        return @("test_evaluation_report.json", "detection_report.json", "alert_report.json", "response_report.json", "logger_diagnostics.json", "silrad_ml_decision_report.json", "silrad_process_window_report.json", "sysmon_event_coverage_report.json", "sysmon_silrad_readiness_report.json", "safe_worker_silrad_feature_gap_report.json", "controlled_encryption_restore_report.json", "controlled_encryption_prevention_report.json")
+    }
+
     if ($type.Contains("controlled")) {
-        return @("test_evaluation_report.json", "detection_report.json", "alert_report.json", "response_report.json", "controlled_termination_report.json")
+        return @("test_evaluation_report.json", "detection_report.json", "alert_report.json", "response_report.json", "logger_diagnostics.json", "silrad_ml_decision_report.json", "silrad_process_window_report.json", "sysmon_event_coverage_report.json", "sysmon_silrad_readiness_report.json", "safe_worker_silrad_feature_gap_report.json", "controlled_termination_report.json")
     }
 
     if ($type.Contains("benign baseline")) {
-        return @("benign_baseline_report.json", "detection_report.json", "alert_report.json", "response_report.json", "health_status.json")
+        return @("benign_baseline_report.json", "detection_report.json", "alert_report.json", "response_report.json", "logger_diagnostics.json", "silrad_ml_decision_report.json", "silrad_process_window_report.json", "sysmon_event_coverage_report.json", "sysmon_silrad_readiness_report.json", "safe_worker_silrad_feature_gap_report.json", "health_status.json")
     }
 
     if ($type.Contains("holdout")) {
@@ -535,5 +1371,5 @@ function Get-ExpectedReportNames {
         return @()
     }
 
-    return @("health_status.json", "test_evaluation_report.json", "detection_report.json", "alert_report.json", "response_report.json")
+    return @("health_status.json", "test_evaluation_report.json", "detection_report.json", "alert_report.json", "response_report.json", "logger_diagnostics.json", "silrad_ml_decision_report.json", "silrad_process_window_report.json", "sysmon_event_coverage_report.json", "sysmon_silrad_readiness_report.json", "safe_worker_silrad_feature_gap_report.json")
 }

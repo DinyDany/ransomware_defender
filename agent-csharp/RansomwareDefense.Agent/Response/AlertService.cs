@@ -34,6 +34,7 @@ public sealed class AlertService(
             {
                 risk_score = score.RiskScore,
                 source = score.Source,
+                decision_source = score.DecisionSource ?? score.Source,
                 ransomware_probability = score.RansomwareProbability,
                 threshold = score.Threshold,
                 decision = decisionText,
@@ -90,7 +91,7 @@ public sealed class AlertService(
             cancellationToken);
         await alertService.PublishFileActivityAsync(
             features,
-            score with { Reason = reportingReason },
+            score with { Reason = reportingReason, DecisionSource = score.DecisionSource ?? score.Source },
             policyResult,
             attribution,
             fileActivityModelPrediction,

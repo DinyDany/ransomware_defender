@@ -26,6 +26,32 @@ public sealed class JsonEventLoggerTests : IDisposable
     }
 
     [Fact]
+    public async Task ConcurrentWrites_DoNotThrow_AndWriteAllLines()
+    {
+        var logPath = Path.Combine(_tempDirectory, "logs", "events.jsonl");
+        var logger = new JsonEventLogger(Options.Create(new AgentOptions
+        {
+            JsonLogPath = logPath
+        }));
+        const int eventCount = 200;
+
+        var tasks = Enumerable.Range(0, eventCount)
+            .Select(index => logger.WriteAsync($"concurrent_json_event_{index}", new { index }))
+            .ToArray();
+
+        var exception = await Record.ExceptionAsync(() => Task.WhenAll(tasks));
+
+        Assert.Null(exception);
+        Assert.True(File.Exists(logPath));
+        var lines = await File.ReadAllLinesAsync(logPath);
+        Assert.Equal(eventCount, lines.Length);
+        foreach (var line in lines)
+        {
+            using var _ = JsonDocument.Parse(line);
+        }
+    }
+
+    [Fact]
     public async Task WriteAsync_ConcurrentWritesWithoutFileShareErrors()
     {
         var logPath = Path.Combine(_tempDirectory, "logs", "events.jsonl");

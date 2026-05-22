@@ -13,6 +13,8 @@ public sealed class DryRunResponseEngine(
     private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web);
     private readonly AgentOptions _options = options.Value;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private string? _cachedMeasurementId;
+    private DateTimeOffset _measurementIdCheckedAt = DateTimeOffset.MinValue;
 
     public async Task HandleAsync(AlertRecord alert, CancellationToken cancellationToken)
     {
@@ -21,10 +23,49 @@ public sealed class DryRunResponseEngine(
             return;
         }
 
+        if (IsSilradAdvisoryOnly(alert))
+        {
+            logger.LogInformation(
+                "SILRAD ML block was recorded in {DecisionMode} mode; response engine will not enforce it.",
+                _options.SilradModel.DecisionMode);
+            return;
+        }
+
+        await HandleBlockAlertAsync(alert, cancellationToken);
+    }
+
+    public Task<ResponseActionRecord?> HandleAggregateBlockAsync(
+        AggregateBlockDecision decision,
+        CancellationToken cancellationToken)
+    {
+        var alert = new AlertRecord(
+            DateTimeOffset.UtcNow,
+            "high",
+            decision.DecisionSource,
+            "block",
+            decision.AggregateScore,
+            decision.EventLevelProbability,
+            decision.AggregateReason,
+            "controlled_test_process_termination",
+            decision.ProcessPath,
+            decision.ProcessId,
+            null,
+            "SILRAD process/window aggregate",
+            decision.Features,
+            DecisionSource: decision.DecisionSource);
+
+        return HandleBlockAlertAsync(alert, cancellationToken);
+    }
+
+    private async Task<ResponseActionRecord?> HandleBlockAlertAsync(
+        AlertRecord alert,
+        CancellationToken cancellationToken)
+    {
         var termination = await controlledProcessTerminator.TryTerminateAsync(
             alert.Source,
             alert.ProcessId,
             alert.Image,
+            alert.Features,
             cancellationToken);
 
         var action = new ResponseActionRecord(
@@ -60,7 +101,13 @@ public sealed class DryRunResponseEngine(
             alert.HeuristicDecision,
             alert.MlDecision,
             alert.DecisionAgreement,
-            alert.DecisionDisagreementType);
+            alert.DecisionDisagreementType,
+            alert.DecisionSource ?? alert.Source,
+            await GetMeasurementIdAsync(cancellationToken),
+            FeatureString(alert.Features, "attribution_source"),
+            string.Equals(alert.Source, "SILRAD_PROCESS_WINDOW_AGGREGATION", StringComparison.OrdinalIgnoreCase)
+                ? "immediate_in_memory"
+                : null);
 
         await WriteActionAsync(action, cancellationToken);
         logger.LogWarning(
@@ -69,6 +116,7 @@ public sealed class DryRunResponseEngine(
             action.PlannedAction,
             action.AttemptedRealAction,
             action.RealActionResult);
+        return action;
     }
 
     private async Task WriteActionAsync(
@@ -100,12 +148,92 @@ public sealed class DryRunResponseEngine(
             && string.Equals(alert.Severity, "high", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string PlannedActionFor(string source)
+    private bool IsSilradAdvisoryOnly(AlertRecord alert)
     {
-        return string.Equals(source, "REST_SYSMON", StringComparison.OrdinalIgnoreCase)
+        if (string.Equals(alert.Source, "SILRAD_PROCESS_WINDOW_AGGREGATION", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(alert.DecisionSource, "SILRAD_PROCESS_WINDOW_AGGREGATION", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var isSilrad = string.Equals(alert.Source, "SILRAD_ML_MODEL", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(alert.DecisionSource, "SILRAD_ML_MODEL", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(alert.DecisionSource, "HYBRID", StringComparison.OrdinalIgnoreCase);
+
+        return isSilrad
+            && !string.Equals(_options.SilradModel.DecisionMode, "MlEnforced", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private string PlannedActionFor(string source)
+    {
+        if (string.Equals(source, "SILRAD_PROCESS_WINDOW_AGGREGATION", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.Equals(_options.Profile, "IsolatedLabEnforced", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Terminate non-critical lab process from SILRAD process/window aggregate block";
+            }
+
+            return "Controlled test process termination from SILRAD process/window aggregate block";
+        }
+
+        if (string.Equals(_options.Profile, "DemoSafe", StringComparison.OrdinalIgnoreCase)
+            && (source.Contains("FILE_ACTIVITY", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(source, "CONTROLLED_ENCRYPTION_FAST_BLOCK", StringComparison.OrdinalIgnoreCase)))
+        {
+            return "Would stop controlled encryption SafeWorker in ControlledEncryptionDemo profile";
+        }
+
+        return string.Equals(source, "SILRAD_ML_MODEL", StringComparison.OrdinalIgnoreCase)
             ? "Would isolate or terminate suspicious process in non-DryRun mode"
             : source.Contains("FILE_ACTIVITY", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(source, "CONTROLLED_ENCRYPTION_FAST_BLOCK", StringComparison.OrdinalIgnoreCase)
                 ? "Would stop controlled encryption worker. Would block controlled encryption-like activity."
             : "Would pause or block suspicious file activity in non-DryRun mode";
+    }
+
+    private static string? FeatureString(IReadOnlyDictionary<string, object?>? features, string name)
+    {
+        return features is not null && features.TryGetValue(name, out var value)
+            ? Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture)
+            : null;
+    }
+
+    private async Task<string?> GetMeasurementIdAsync(CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (now - _measurementIdCheckedAt < TimeSpan.FromSeconds(2))
+        {
+            return _cachedMeasurementId;
+        }
+
+        _measurementIdCheckedAt = now;
+        var logDirectory = Path.GetDirectoryName(Path.GetFullPath(_options.JsonLogPath)) ?? "logs";
+        foreach (var candidate in new[]
+                 {
+                     Path.Combine(logDirectory, "current_measurement_context.json"),
+                     Path.Combine(logDirectory, "run_metadata.json")
+                 })
+        {
+            if (!File.Exists(candidate))
+            {
+                continue;
+            }
+
+            try
+            {
+                using var document = JsonDocument.Parse(await File.ReadAllTextAsync(candidate, cancellationToken));
+                if (document.RootElement.TryGetProperty("measurement_id", out var idElement))
+                {
+                    _cachedMeasurementId = idElement.GetString();
+                    return _cachedMeasurementId;
+                }
+            }
+            catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        _cachedMeasurementId = null;
+        return null;
     }
 }

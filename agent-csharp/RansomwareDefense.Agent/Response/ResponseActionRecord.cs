@@ -36,4 +36,8 @@ public sealed record ResponseActionRecord(
     [property: JsonPropertyName("heuristic_decision")] string? HeuristicDecision = null,
     [property: JsonPropertyName("ml_decision")] string? MlDecision = null,
     [property: JsonPropertyName("decision_agreement")] bool? DecisionAgreement = null,
-    [property: JsonPropertyName("decision_disagreement_type")] string? DecisionDisagreementType = null);
+    [property: JsonPropertyName("decision_disagreement_type")] string? DecisionDisagreementType = null,
+    [property: JsonPropertyName("decision_source")] string? DecisionSource = null,
+    [property: JsonPropertyName("measurement_id")] string? MeasurementId = null,
+    [property: JsonPropertyName("attribution_source")] string? AttributionSource = null,
+    [property: JsonPropertyName("enforcement_path")] string? EnforcementPath = null);

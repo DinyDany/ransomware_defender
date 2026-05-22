@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  RansomwareDefense isolated lab full-machine Sysmon configuration.
+
+  Purpose:
+  - Full-machine visibility for SILRAD runtime scoring in a network-isolated lab.
+  - Broadly collect SILRAD-relevant event IDs without filtering to the simulator
+    process name or C:\RansomwareDefenseTest.
+  - Not a production hardening profile. Review before applying.
+-->
+<Sysmon schemaversion="4.90">
+  <HashAlgorithms>SHA256</HashAlgorithms>
+  <CheckRevocation>false</CheckRevocation>
+
+  <EventFiltering>
+    <!-- Event ID 1: Process Create -->
+    <ProcessCreate onmatch="exclude" />
+
+    <!-- Event ID 7: Image Loaded -->
+    <ImageLoad onmatch="exclude" />
+
+    <!-- Event ID 10: Process Access -->
+    <ProcessAccess onmatch="exclude" />
+
+    <!-- Event ID 11: File Create -->
+    <FileCreate onmatch="exclude" />
+
+    <!-- Event IDs 12/13/14: Registry object/value events -->
+    <RegistryEvent onmatch="exclude" />
+
+    <!-- Event IDs 17/18: Pipe created/connected -->
+    <PipeEvent onmatch="exclude" />
+
+    <!-- Event ID 22: DNS Query -->
+    <DnsQuery onmatch="exclude" />
+
+    <!-- Event ID 23: File Delete -->
+    <FileDelete onmatch="exclude" />
+
+    <!-- Event ID 26: File Delete Detected, if supported by installed Sysmon version -->
+    <FileDeleteDetected onmatch="exclude" />
+
+    <!-- Event ID 25: Process Tampering, if supported by installed Sysmon version -->
+    <ProcessTampering onmatch="exclude" />
+  </EventFiltering>
+</Sysmon>

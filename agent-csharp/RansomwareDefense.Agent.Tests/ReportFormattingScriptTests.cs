@@ -6,6 +6,7 @@ using Xunit;
 
 namespace RansomwareDefense.Agent.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class ReportFormattingScriptTests
 {
     private const string IsoTimestamp = "2026-05-11T15:07:20.7755692Z";
@@ -277,6 +278,39 @@ public sealed class ReportFormattingScriptTests
               "scenario_results": []
             }
             """);
+        File.WriteAllText(
+            Path.Combine(workspace.InputDirectory, "detection_report.json"),
+            """{"measurement_id":"measurement-old","total_decisions":186,"allow_count":180,"warn_count":5,"block_count":1,"average_probability":0.9,"max_probability":0.99}""");
+        File.WriteAllText(
+            Path.Combine(workspace.InputDirectory, "alert_report.json"),
+            """{"measurement_id":"measurement-old","alert_count":421,"medium_alert_count":261,"high_alert_count":160}""");
+        File.WriteAllText(
+            Path.Combine(workspace.InputDirectory, "response_report.json"),
+            """{"measurement_id":"measurement-old","total_response_actions":160,"dry_run_actions":160,"real_actions":0}""");
+        File.WriteAllLines(
+            Path.Combine(workspace.InputDirectory, "events.jsonl"),
+            new[]
+            {
+                """{"timestamp":"2026-05-14T19:00:00Z","eventType":"response_decision","payload":{"measurement_id":"measurement-old","source":"FILE_ACTIVITY_HEURISTIC","decision":"block","risk_score":0.99}}""",
+                """{"timestamp":"2026-05-14T20:43:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.75}}"""
+            });
+        File.WriteAllLines(
+            Path.Combine(workspace.InputDirectory, "alerts.jsonl"),
+            new[]
+            {
+                """{"timestamp":"2026-05-14T19:00:00Z","measurement_id":"measurement-old","severity":"high","source":"FILE_ACTIVITY_HEURISTIC","decision":"block","risk_score":0.99,"ransomware_probability":null,"reason":"old","action":"old","image":null,"processId":null,"eventCode":null,"eventType":null}""",
+                """{"timestamp":"2026-05-14T20:43:01Z","severity":"medium","source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.75,"ransomware_probability":null,"reason":"current","action":"current","image":null,"processId":null,"eventCode":null,"eventType":null}"""
+            });
+        File.WriteAllLines(
+            Path.Combine(workspace.InputDirectory, "response_actions.jsonl"),
+            new[]
+            {
+                """{"timestamp":"2026-05-14T19:00:00Z","measurement_id":"measurement-old","source":"FILE_ACTIVITY_HEURISTIC","decision":"block","severity":"high","planned_action":"old","dryRun":true,"attempted_real_action":false,"real_action_result":"dry_run","termination_allowed":false,"termination_reason":"old","target_process_id":null,"target_process_name":null,"target_process_path":null,"reason":"old","image":null,"processId":null,"eventCode":null,"eventType":null,"risk_score":0.99,"ransomware_probability":null,"features":null}""",
+                """{"timestamp":"2026-05-14T20:43:01Z","source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","severity":"medium","planned_action":"current","dryRun":true,"attempted_real_action":false,"real_action_result":"dry_run","termination_allowed":false,"termination_reason":"current","target_process_id":null,"target_process_name":null,"target_process_path":null,"reason":"current","image":null,"processId":null,"eventCode":null,"eventType":null,"risk_score":0.75,"ransomware_probability":null,"features":null}"""
+            });
+        File.WriteAllText(
+            Path.Combine(workspace.InputDirectory, "benign_baseline_report.json"),
+            """{"measurement_id":"measurement-old","total_benign_scenarios":99,"passed_benign_scenarios":99,"failed_benign_scenarios":0,"false_positive_blocks":0,"false_positive_warnings":0,"scenario_results":[]}""");
 
         RunPowerShell(
             "-NoProfile",
@@ -526,6 +560,35 @@ public sealed class ReportFormattingScriptTests
               ]
             }
             """);
+        File.WriteAllText(
+            Path.Combine(workspace.InputDirectory, "detection_report.json"),
+            """{"measurement_id":"measurement-old","total_decisions":186,"allow_count":180,"warn_count":5,"block_count":1,"average_probability":0.9,"max_probability":0.99}""");
+        File.WriteAllText(
+            Path.Combine(workspace.InputDirectory, "alert_report.json"),
+            """{"measurement_id":"measurement-old","alert_count":421,"medium_alert_count":261,"high_alert_count":160}""");
+        File.WriteAllText(
+            Path.Combine(workspace.InputDirectory, "response_report.json"),
+            """{"measurement_id":"measurement-old","total_response_actions":160,"dry_run_actions":160,"real_actions":0}""");
+        File.WriteAllLines(
+            Path.Combine(workspace.InputDirectory, "events.jsonl"),
+            new[]
+            {
+                """{"timestamp":"2026-05-14T19:00:00Z","eventType":"response_decision","payload":{"measurement_id":"measurement-old","source":"FILE_ACTIVITY_HEURISTIC","decision":"block","risk_score":0.99}}""",
+                """{"timestamp":"2026-05-14T20:43:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.75}}"""
+            });
+        File.WriteAllLines(
+            Path.Combine(workspace.InputDirectory, "alerts.jsonl"),
+            new[]
+            {
+                """{"timestamp":"2026-05-14T19:00:00Z","measurement_id":"measurement-old","severity":"high","source":"FILE_ACTIVITY_HEURISTIC","decision":"block","risk_score":0.99,"ransomware_probability":null,"reason":"old","action":"old","image":null,"processId":null,"eventCode":null,"eventType":null}""",
+                """{"timestamp":"2026-05-14T20:43:01Z","severity":"medium","source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.75,"ransomware_probability":null,"reason":"current","action":"current","image":null,"processId":null,"eventCode":null,"eventType":null}"""
+            });
+        File.WriteAllLines(
+            Path.Combine(workspace.InputDirectory, "response_actions.jsonl"),
+            new[]
+            {
+                """{"timestamp":"2026-05-14T20:43:01Z","source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","severity":"medium","planned_action":"current","dryRun":true,"attempted_real_action":false,"real_action_result":"dry_run","termination_allowed":false,"termination_reason":"current","target_process_id":null,"target_process_name":null,"target_process_path":null,"reason":"current","image":null,"processId":null,"eventCode":null,"eventType":null,"risk_score":0.75,"ransomware_probability":null,"features":null}"""
+            });
         var outputPath = Path.Combine(workspace.OutputDirectory, "dashboard.html");
 
         RunPowerShell(
@@ -543,6 +606,11 @@ public sealed class ReportFormattingScriptTests
         Assert.Contains("Total scenarios</div><div class=\"value\">1</div>", html);
         Assert.Contains("benign-small", html);
         Assert.DoesNotContain("old-benign", html);
+        Assert.Contains("Total decisions</div><div class=\"value\">1</div>", html);
+        Assert.DoesNotContain("Total decisions</div><div class=\"value\">186</div>", html);
+        Assert.Contains("Alert count</div><div class=\"value\">1</div>", html);
+        Assert.DoesNotContain("Alert count</div><div class=\"value\">421</div>", html);
+        Assert.Contains("Total response actions</div><div class=\"value\">1</div>", html);
     }
 
     [Fact]
@@ -614,6 +682,115 @@ public sealed class ReportFormattingScriptTests
         Assert.Contains("- Osszes forgatokonyv: 1", summary);
         Assert.Contains("benign-small", summary);
         Assert.DoesNotContain("old-suspicious", summary);
+        Assert.Contains("- Osszes dontes: 1", summary);
+        Assert.DoesNotContain("- Osszes dontes: 186", summary);
+        Assert.Contains("- Alert count: 1", summary);
+        Assert.DoesNotContain("- Alert count: 421", summary);
+        Assert.Contains("- Total response actions: 1", summary);
+        Assert.DoesNotContain("- Total response actions: 160", summary);
+        Assert.DoesNotContain("- Joindulatu szcenariok szama: 99", summary);
+    }
+
+    [Fact]
+    public void ExportTestReportScript_FiltersStaleScenarioResultsToMeasurementScope()
+    {
+        using var workspace = TemporaryWorkspace.Create();
+        var logsDirectory = Path.Combine(FindRepoRoot(), "logs");
+        Directory.CreateDirectory(logsDirectory);
+        var metadataPath = Path.Combine(logsDirectory, "run_metadata.json");
+        var reportPath = Path.Combine(logsDirectory, "test_evaluation_report.json");
+        var previousMetadata = File.Exists(metadataPath) ? File.ReadAllText(metadataPath) : null;
+        var previousReport = File.Exists(reportPath) ? File.ReadAllText(reportPath) : null;
+        try
+        {
+            File.WriteAllText(
+                metadataPath,
+                """
+                {
+                  "measurement_id": "measurement-current",
+                  "measurement_name": "Scope validation",
+                  "measurement_type": "DemoSafe safe test",
+                  "started_at": "2026-05-14T20:42:33Z",
+                  "finished_at": "2026-05-14T20:44:13Z",
+                  "scenario_run_count": 1,
+                  "scenario_run_ids": ["current-run"]
+                }
+                """);
+            File.WriteAllText(
+                reportPath,
+                """
+                {
+                  "generated_at": "2026-05-14T20:45:00Z",
+                  "total_scenarios": 2,
+                  "passed_scenarios": 1,
+                  "failed_scenarios": 1,
+                  "scenario_results": [
+                    {
+                      "measurement_id": "measurement-old",
+                      "scenario": "old-benign",
+                      "run_id": "old-run",
+                      "started_at": "2026-05-14T19:00:00Z",
+                      "finished_at": "2026-05-14T19:00:03Z",
+                      "expected_result": "allow",
+                      "test_passed": true,
+                      "total_decisions": 1,
+                      "allow_count": 1,
+                      "warn_count": 0,
+                      "block_count": 0,
+                      "max_probability": 0.1
+                    },
+                    {
+                      "measurement_id": "measurement-current",
+                      "scenario": "benign-small",
+                      "run_id": "current-run",
+                      "started_at": "2026-05-14T20:43:00Z",
+                      "finished_at": "2026-05-14T20:43:03Z",
+                      "expected_result": "allow",
+                      "test_passed": true,
+                      "total_decisions": 1,
+                      "allow_count": 1,
+                      "warn_count": 0,
+                      "block_count": 0,
+                      "max_probability": 0.1
+                    }
+                  ]
+                }
+                """);
+
+            RunPowerShell(
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                FindScript("export_test_report.ps1"),
+                "-OutputDirectory",
+                workspace.OutputDirectory);
+
+            var summary = File.ReadAllText(Path.Combine(workspace.OutputDirectory, "test_evaluation_summary.md"));
+            Assert.Contains("- Total scenarios: 1", summary);
+            Assert.Contains("benign-small", summary);
+            Assert.DoesNotContain("old-benign", summary);
+        }
+        finally
+        {
+            if (previousMetadata is null)
+            {
+                File.Delete(metadataPath);
+            }
+            else
+            {
+                File.WriteAllText(metadataPath, previousMetadata);
+            }
+
+            if (previousReport is null)
+            {
+                File.Delete(reportPath);
+            }
+            else
+            {
+                File.WriteAllText(reportPath, previousReport);
+            }
+        }
     }
 
     private static string RunPowerShell(params string[] arguments)

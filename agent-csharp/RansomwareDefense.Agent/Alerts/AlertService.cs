@@ -147,6 +147,7 @@ public sealed class AlertService(
             comparison?.MlDecision,
             comparison?.DecisionAgreement,
             comparison?.DecisionDisagreementType,
+            score.DecisionSource ?? score.Source,
             NotificationShown: notificationShown,
             NotificationSuppressed: !notificationShown);
 

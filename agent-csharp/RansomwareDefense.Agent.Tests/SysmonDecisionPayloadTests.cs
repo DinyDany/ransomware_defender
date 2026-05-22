@@ -45,7 +45,9 @@ public sealed class SysmonDecisionPayloadTests
 
         Assert.Equal(4, features.Count);
         Assert.DoesNotContain("class", features.Keys);
-        Assert.Contains("\"source\":\"MOCK_FALLBACK_SYSMON\"", json);
+        Assert.Contains("\"source\":\"MOCK_SCORER\"", json);
+        Assert.Contains("\"primary_detection_model\":\"SILRAD Sysmon ML model\"", json);
+        Assert.Contains("\"ml_decision_source\":\"MOCK_SCORER\"", json);
         Assert.Contains("\"eventCode\":1", json);
         Assert.Contains("\"eventType\":\"Process Create\"", json);
         Assert.Contains("\"image\":\"C:\\\\Tools\\\\demo.exe\"", json);
@@ -66,21 +68,31 @@ public sealed class SysmonDecisionPayloadTests
         };
         var score = new ModelScore(
             0.9,
-            "REST model decision=block, probability=0.9000, threshold=0.30",
+            "SILRAD REST model decision=block, probability=0.9000, warn_threshold=0.40, block_threshold=0.60",
             "block",
-            Source: "REST_SYSMON",
+            Source: "SILRAD_ML_MODEL",
             RansomwareProbability: 0.9,
-            Threshold: 0.3,
+            Threshold: 0.6,
             MissingFeaturesCount: 0,
-            ExtraFeaturesCount: 0);
+            ExtraFeaturesCount: 0,
+            DecisionSource: "SILRAD_ML_MODEL",
+            ModelName: "SILRAD Sysmon ML model",
+            ModelType: "Sysmon/SILRAD",
+            FeatureCount: 36,
+            ModelScorer: "REST",
+            RestEndpoint: "http://127.0.0.1:8000/predict",
+            WarnThreshold: 0.4,
+            BlockThreshold: 0.6);
         var decision = new ResponsePolicy(Options.Create(new AgentOptions { DryRun = true })).Evaluate(score);
 
         var payload = SysmonDecisionPayloadFactory.Create(record, score, decision);
         var json = JsonSerializer.Serialize(payload, new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
-        Assert.Contains("\"source\":\"REST_SYSMON\"", json);
+        Assert.Contains("\"source\":\"SILRAD_ML_MODEL\"", json);
         Assert.Contains("\"ransomware_probability\":0.9", json);
-        Assert.Contains("\"threshold\":0.3", json);
+        Assert.Contains("\"threshold\":0.6", json);
+        Assert.Contains("\"ml_decision\":\"block\"", json);
+        Assert.Contains("\"final_decision_source\":\"SILRAD_ML_MODEL\"", json);
         Assert.Contains("\"missing_features_count\":0", json);
         Assert.Contains("\"extra_features_count\":0", json);
         Assert.Contains("\"decision\":\"block\"", json);

@@ -152,7 +152,6 @@ Ez osszefoglalja:
 - ControlledTerminationDemo SafeWorker-only kontrollalt leallitasi eredmenyet
 - biztonsagi megjegyzeseket
 
-Szakdolgozatban ezt a fajlt erdemes a ket meresi ag rovid osszefoglalojakent hasznalni.
 
 Ha a dashboard vagy thesis export `Mixed/stale measurement data` figyelmeztetest mutat, akkor az aktualis `logs\` mappa valoszinuleg tobb meresi tipus eredmenyeit tartalmazza. Ilyenkor futtasd a `clear_measurement_logs.ps1` scriptet, majd exportald ujra kulon a DemoSafe es ControlledTerminationDemo merest.
 

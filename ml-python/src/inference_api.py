@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import sys
+import asyncio
+import os
+import time
 from pathlib import Path
 from typing import Any
+from datetime import datetime, timezone
 
 import joblib
 import pandas as pd
@@ -67,6 +71,7 @@ class ModelState:
         self.file_activity_feature_columns: list[str] = []
         self.file_activity_threshold = 0.5
         self.file_activity_load_error: str | None = None
+        self.loaded_at: str | None = None
 
     @property
     def model_loaded(self) -> bool:
@@ -83,6 +88,7 @@ class ModelState:
 
 state = ModelState()
 app = FastAPI(title="Ransomware Defense SILRAD Inference API")
+predict_semaphore = asyncio.Semaphore(int(os.getenv("RANSOMWARE_DEFENSE_API_MAX_CONCURRENT_PREDICT", "8")))
 
 
 def load_model_artifacts() -> None:
@@ -115,6 +121,8 @@ def load_model_artifacts() -> None:
         state.file_activity_feature_columns = FILE_ACTIVITY_FEATURE_COLUMNS
         state.file_activity_load_error = str(exc)
 
+    state.loaded_at = datetime.now(timezone.utc).isoformat()
+
 
 @app.on_event("startup")
 def startup() -> None:
@@ -136,16 +144,53 @@ def health() -> dict[str, object]:
     }
 
 
+@app.get("/model-info")
+def model_info() -> dict[str, object]:
+    return {
+        "silrad_model_loaded": state.model_loaded,
+        "model_path": str(DEFAULT_MODEL_PATH),
+        "preprocessor_path": str(DEFAULT_PREPROCESSOR_PATH),
+        "feature_columns_path": str(DEFAULT_FEATURE_COLUMNS_PATH),
+        "model_path_exists": DEFAULT_MODEL_PATH.exists(),
+        "preprocessor_path_exists": DEFAULT_PREPROCESSOR_PATH.exists(),
+        "feature_columns_path_exists": DEFAULT_FEATURE_COLUMNS_PATH.exists(),
+        "feature_count": len(state.feature_columns),
+        "model_type": type(state.model).__name__ if state.model is not None else "unloaded",
+        "using_mock_model": False,
+        "fallback_enabled": False,
+        "loaded_at": state.loaded_at,
+        "expected_input_columns": state.feature_columns,
+        "load_error": state.load_error,
+        "file_activity_model_enabled": state.file_activity_model_loaded,
+        "file_activity_model_deprecated": True,
+        "file_activity_model_status": "deprecated local experiment",
+        "file_activity_model_loaded": state.file_activity_model_loaded,
+        "file_activity_feature_count": len(state.file_activity_feature_columns),
+        "file_activity_load_error": state.file_activity_load_error,
+    }
+
+
 @app.post("/predict")
-def predict(request: PredictRequest) -> dict[str, object]:
+async def predict(request: PredictRequest) -> dict[str, object]:
+    started = time.perf_counter()
+    async with predict_semaphore:
+        result = await asyncio.to_thread(_predict_sync, request)
+    result["prediction_latency_ms"] = round((time.perf_counter() - started) * 1000, 3)
+    return result
+
+
+def _predict_sync(request: PredictRequest) -> dict[str, object]:
     if not state.model_loaded:
         raise HTTPException(status_code=503, detail=f"Model artifacts are not loaded: {state.load_error}")
 
     input_features = request.features
     expected = set(state.feature_columns)
     provided = set(input_features.keys())
-    missing_features_count = len(expected - provided)
-    extra_features_count = len(provided - expected)
+    missing_features = sorted(expected - provided)
+    extra_features = sorted(provided - expected)
+    missing_features_count = len(missing_features)
+    extra_features_count = len(extra_features)
+    non_zero_feature_count = sum(1 for value in input_features.values() if _is_non_zero(value))
 
     row = {column: input_features.get(column, 0) for column in state.feature_columns}
     frame = pd.DataFrame([row], columns=state.feature_columns)
@@ -163,7 +208,27 @@ def predict(request: PredictRequest) -> dict[str, object]:
         "decision": decision,
         "missing_features_count": missing_features_count,
         "extra_features_count": extra_features_count,
+        "missing_features": missing_features,
+        "extra_features": extra_features,
+        "input_feature_count": len(input_features),
+        "expected_feature_count": len(state.feature_columns),
+        "non_zero_feature_count": non_zero_feature_count,
+        "expected_input_columns": state.feature_columns,
+        "received_feature_columns": sorted(provided),
+        "all_expected_features_present": missing_features_count == 0,
+        "model_type": type(state.model).__name__,
+        "model_loaded": state.model_loaded,
+        "using_mock_model": False,
     }
+
+
+def _is_non_zero(value: Any) -> bool:
+    if value is None:
+        return False
+    try:
+        return float(value) != 0.0
+    except (TypeError, ValueError):
+        return bool(value)
 
 
 @app.post("/predict-file-activity")

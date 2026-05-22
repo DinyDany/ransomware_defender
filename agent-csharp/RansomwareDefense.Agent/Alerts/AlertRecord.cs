@@ -32,5 +32,6 @@ public sealed record AlertRecord(
     [property: JsonPropertyName("ml_decision")] string? MlDecision = null,
     [property: JsonPropertyName("decision_agreement")] bool? DecisionAgreement = null,
     [property: JsonPropertyName("decision_disagreement_type")] string? DecisionDisagreementType = null,
+    [property: JsonPropertyName("decision_source")] string? DecisionSource = null,
     [property: JsonPropertyName("notification_shown")] bool NotificationShown = false,
     [property: JsonPropertyName("notification_suppressed")] bool NotificationSuppressed = false);

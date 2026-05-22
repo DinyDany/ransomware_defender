@@ -19,7 +19,9 @@ public sealed class ResponsePolicy(IOptions<AgentOptions> options)
         var action = decision switch
         {
             ResponseDecision.Block when _options.DryRun
-                && string.Equals(score.HeuristicCategory, "encryption_like_activity", StringComparison.OrdinalIgnoreCase) =>
+                && (string.Equals(score.HeuristicCategory, "encryption_like_activity", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(score.HeuristicCategory, "controlled_encryption_fast_block", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(score.DecisionSource, "CONTROLLED_ENCRYPTION_FAST_BLOCK", StringComparison.OrdinalIgnoreCase)) =>
                 "Would stop controlled encryption worker. Would block controlled encryption-like activity.",
             ResponseDecision.Block when _options.DryRun =>
                 "DryRun: would block suspicious activity; no process was stopped.",

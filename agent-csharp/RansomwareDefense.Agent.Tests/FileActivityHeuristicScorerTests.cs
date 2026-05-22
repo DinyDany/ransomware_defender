@@ -1,5 +1,6 @@
 using RansomwareDefense.Agent.Features;
 using RansomwareDefense.Agent.Inference;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace RansomwareDefense.Agent.Tests;
@@ -217,5 +218,70 @@ public sealed class FileActivityHeuristicScorerTests
 
         Assert.Equal("block", score.SuggestedDecision);
         Assert.Equal("encryption_like_activity", score.HeuristicCategory);
+    }
+
+    [Fact]
+    public void Score_ActivatesControlledEncryptionFastBlock_ForEncTestExtensionChanges()
+    {
+        var scorer = new FileActivityHeuristicScorer(Options.Create(new AgentOptions
+        {
+            Profile = "ControlledEncryptionDemo",
+            ControlledEncryptionFastBlockThresholdFiles = 5,
+            ControlledEncryptionFastBlockThresholdEvents = 10
+        }));
+
+        var score = scorer.Score(new FeatureVector
+        {
+            created_count = 5,
+            changed_count = 2,
+            renamed_count = 5,
+            total_events = 10,
+            unique_extension_count = 2,
+            unique_directory_count = 1,
+            estimated_write_intensity = 2,
+            ContextAnalysis = new FileActivityContextAnalysis
+            {
+                EncryptedExtensionCount = 5,
+                CreatedEncryptedFileCount = 5,
+                OriginalToEncryptedRenameCount = 5,
+                ExtensionChangeCount = 5
+            }
+        });
+
+        Assert.Equal("block", score.SuggestedDecision);
+        Assert.Equal(FileActivityHeuristicScorer.ControlledEncryptionFastBlockSource, score.Source);
+        Assert.Equal(FileActivityHeuristicScorer.ControlledEncryptionFastBlockSource, score.DecisionSource);
+        Assert.Equal(FileActivityHeuristicScorer.ControlledEncryptionFastBlockReason, score.Reason);
+    }
+
+    [Fact]
+    public void Score_DoesNotUseControlledEncryptionFastBlock_InDemoSafeProfile()
+    {
+        var scorer = new FileActivityHeuristicScorer(Options.Create(new AgentOptions
+        {
+            Profile = "DemoSafe",
+            ControlledEncryptionFastBlockThresholdFiles = 5,
+            ControlledEncryptionFastBlockThresholdEvents = 10
+        }));
+
+        var score = scorer.Score(new FeatureVector
+        {
+            created_count = 5,
+            changed_count = 2,
+            renamed_count = 5,
+            total_events = 10,
+            unique_extension_count = 2,
+            unique_directory_count = 1,
+            estimated_write_intensity = 2,
+            ContextAnalysis = new FileActivityContextAnalysis
+            {
+                EncryptedExtensionCount = 5,
+                CreatedEncryptedFileCount = 5,
+                OriginalToEncryptedRenameCount = 5,
+                ExtensionChangeCount = 5
+            }
+        });
+
+        Assert.NotEqual(FileActivityHeuristicScorer.ControlledEncryptionFastBlockSource, score.DecisionSource);
     }
 }

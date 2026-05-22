@@ -54,6 +54,7 @@ public sealed class RestModelScorerTests
 
         Assert.Equal(0.1, score.RiskScore);
         Assert.Equal("allow", score.SuggestedDecision);
-        Assert.Equal("MOCK_FALLBACK_SYSMON", score.Source);
+        Assert.Equal("MOCK_SCORER", score.Source);
+        Assert.Equal("MOCK_SCORER", score.DecisionSource);
     }
 }

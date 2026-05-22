@@ -1,10 +1,12 @@
 using System.Diagnostics.Eventing.Reader;
+using System.Globalization;
 using System.Runtime.Versioning;
 using System.Xml.Linq;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RansomwareDefense.Agent.Attribution;
+using RansomwareDefense.Agent.Detection;
 using RansomwareDefense.Agent.Features;
 using RansomwareDefense.Agent.Inference;
 using RansomwareDefense.Agent.Logging;
@@ -21,10 +23,10 @@ public sealed class SysmonEventMonitor(
     ProcessAttributionService attributionService,
     IModelScorer modelScorer,
     ResponsePolicy responsePolicy,
+    SilradProcessWindowAggregator silradProcessWindowAggregator,
     RansomwareDefense.Agent.Alerts.AlertService alertService,
     ILogger<SysmonEventMonitor> logger) : BackgroundService
 {
-    private static readonly HashSet<int> SupportedEventIds = [1, 2, 3, 7, 10, 11, 13, 15, 22];
     private readonly AgentOptions _options = options.Value;
     private EventLogWatcher? _watcher;
 
@@ -60,17 +62,25 @@ public sealed class SysmonEventMonitor(
 
         try
         {
+            var scoredEventIds = ResolveConfiguredScoredEventIds(_options);
+            var queryText = BuildEventLogQuery(scoredEventIds);
             var query = new EventLogQuery(
                 _options.SysmonLogName,
                 PathType.LogName,
-                "*[System[(EventID=1 or EventID=2 or EventID=3 or EventID=7 or EventID=10 or EventID=11 or EventID=13 or EventID=15 or EventID=22)]]");
+                queryText);
 
             _watcher = new EventLogWatcher(query);
             _watcher.EventRecordWritten += OnEventRecordWritten;
             _watcher.Enabled = true;
 
-            logger.LogInformation("Sysmon event monitor started for log {LogName}.", _options.SysmonLogName);
-            await eventLogger.WriteAsync("sysmon_monitor_started", new { logName = _options.SysmonLogName }, stoppingToken);
+            logger.LogInformation(
+                "Sysmon event monitor started for log {LogName}; SILRAD scored event codes: {EventCodes}.",
+                _options.SysmonLogName,
+                string.Join(",", scoredEventIds));
+            await eventLogger.WriteAsync(
+                "sysmon_monitor_started",
+                new { logName = _options.SysmonLogName, silrad_scored_event_codes = scoredEventIds },
+                stoppingToken);
             await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken);
         }
         catch (OperationCanceledException)
@@ -90,6 +100,17 @@ public sealed class SysmonEventMonitor(
         }
         finally
         {
+            try
+            {
+                await silradProcessWindowAggregator.FlushAllWindowsAsync(
+                    "agent_shutdown",
+                    CancellationToken.None);
+            }
+            catch (Exception exception)
+            {
+                logger.LogWarning(exception, "Failed to flush SILRAD process/window aggregation state during shutdown.");
+            }
+
             if (_watcher is not null)
             {
                 _watcher.EventRecordWritten -= OnEventRecordWritten;
@@ -121,7 +142,8 @@ public sealed class SysmonEventMonitor(
             using (eventRecord)
             {
                 var eventId = eventRecord.Id;
-                if (!SupportedEventIds.Contains(eventId))
+                var scoredEventIds = ResolveConfiguredScoredEventIds(_options);
+                if (!scoredEventIds.Contains(eventId))
                 {
                     return;
                 }
@@ -159,6 +181,7 @@ public sealed class SysmonEventMonitor(
                     });
 
                 if (_options.Monitoring.EnableSysmonEventMonitor
+                    && _options.SilradModel.Enabled
                     && string.Equals(_options.Model.Mode, "REST", StringComparison.OrdinalIgnoreCase))
                 {
                     await ScoreAndLogSysmonDecisionAsync(record, features);
@@ -178,18 +201,107 @@ public sealed class SysmonEventMonitor(
         try
         {
             var score = modelScorer is RestModelScorer restModelScorer
-                ? restModelScorer.ScoreSysmonFeatures(features)
+                ? restModelScorer.ScoreSysmonFeatures(features, IsPriorityAggregateCandidate(record))
                 : new ModelScore(
                     0.1,
                     "REST scorer is not configured for Sysmon inference.",
                     "allow",
-                    Source: "MOCK_FALLBACK_SYSMON");
-            var decision = responsePolicy.Evaluate(score);
+                    Source: "MOCK_SCORER",
+                    DecisionSource: "MOCK_SCORER",
+                    ModelName: "SILRAD Sysmon ML model",
+                    ModelType: "Sysmon/SILRAD",
+                    FeatureCount: features.Count,
+                    ModelScorer: "Mock",
+                    RestEndpoint: _options.Model.RestEndpoint,
+                    WarnThreshold: _options.SilradModel.WarnThreshold,
+                    BlockThreshold: _options.SilradModel.BlockThreshold);
+            if (!score.FeatureCount.HasValue)
+            {
+                score = score with { FeatureCount = features.Count };
+            }
+
+            var finalScore = score with
+            {
+                SuggestedDecision = SuggestedFinalDecision(score.SuggestedDecision)
+            };
+            var decision = responsePolicy.Evaluate(finalScore);
+            var finalDecisionSource = FinalDecisionSource(score);
+
+            await eventLogger.WriteAsync(
+                "SILRAD_ML_DECISION",
+                new
+                {
+                    timestamp = DateTimeOffset.UtcNow,
+                    event_code = record.EventCode,
+                    eventCode = record.EventCode,
+                    event_type = record.EventType,
+                    eventType = record.EventType,
+                    image = record.Image,
+                    process_id = record.ProcessId,
+                    processId = record.ProcessId,
+                    process_guid = record.ProcessGuid,
+                    processGuid = record.ProcessGuid,
+                    target_object = record.TargetObject,
+                    targetObject = record.TargetObject,
+                    target_filename = record.TargetObject,
+                    targetFilename = record.TargetObject,
+                    ml_probability = score.RansomwareProbability,
+                    ransomware_probability = score.RansomwareProbability,
+                    ml_decision = score.SuggestedDecision ?? "allow",
+                    warn_threshold = score.WarnThreshold ?? _options.SilradModel.WarnThreshold,
+                    block_threshold = score.BlockThreshold ?? _options.SilradModel.BlockThreshold,
+                    silrad_model_loaded = score.SilradModelLoaded,
+                    using_mock_model = score.SilradUsingMockModel,
+                    silrad_using_mock_model = score.SilradUsingMockModel,
+                    feature_count = score.FeatureCount ?? features.Count,
+                    expected_feature_count = score.ExpectedFeatureCount,
+                    model_type = score.ModelType,
+                    model_name = score.ModelName ?? "SILRAD Sysmon ML model",
+                    model_scorer = score.ModelScorer ?? "REST",
+                    rest_endpoint = score.RestEndpoint ?? _options.Model.RestEndpoint,
+                    non_zero_feature_count = score.NonZeroFeatureCount,
+                    missing_feature_columns = score.MissingFeatures,
+                    missing_features = score.MissingFeatures,
+                    extra_feature_columns = score.ExtraFeatures,
+                    extra_features = score.ExtraFeatures,
+                    expected_feature_columns = score.ExpectedFeatureColumns,
+                    received_feature_columns = score.ReceivedFeatureColumns,
+                    all_expected_features_present = score.AllExpectedFeaturesPresent,
+                    source = "SILRAD_ML_MODEL",
+                    ml_decision_source = score.DecisionSource ?? "SILRAD_ML_MODEL",
+                    final_decision_source = finalDecisionSource,
+                    final_decision = decision.Decision.ToString().ToLowerInvariant(),
+                    is_safeworker_event = IsSafeworkerEvent(record),
+                    target_object_under_test_directory = IsUnderTestDirectory(record.TargetObject),
+                    feature_summary = new
+                    {
+                        event_code = FeatureValue(features, "event.code"),
+                        image = FeatureValue(features, "Image"),
+                        command_line = FeatureValue(features, "CommandLine"),
+                        process_id = FeatureValue(features, "ProcessId"),
+                        target_object = FeatureValue(features, "TargetObject"),
+                        feature_count = features.Count
+                    },
+                    features = features.ToDictionary(pair => pair.Key, pair => (object?)pair.Value, StringComparer.Ordinal)
+                });
+
+            await silradProcessWindowAggregator.ObserveAsync(record, score);
 
             await eventLogger.WriteAsync(
                 "response_decision",
-                SysmonDecisionPayloadFactory.Create(record, score, decision));
-            await alertService.PublishSysmonAsync(record, features, score, decision);
+                SysmonDecisionPayloadFactory.Create(
+                    record,
+                    score,
+                    decision,
+                    features,
+                    _options.SilradModel,
+                    _options.Model.RestEndpoint,
+                    finalDecisionSource));
+            await alertService.PublishSysmonAsync(
+                record,
+                features,
+                score with { DecisionSource = finalDecisionSource },
+                decision);
         }
         catch (Exception exception)
         {
@@ -199,15 +311,28 @@ public sealed class SysmonEventMonitor(
                 new
                 {
                     source = "REST_UNAVAILABLE_SYSMON",
+                    ml_decision_source = "MOCK_SCORER",
                     eventCode = record.EventCode,
                     eventType = record.EventType,
                     image = record.Image,
                     processId = record.ProcessId,
+                    processGuid = record.ProcessGuid,
                     ransomware_probability = (double?)null,
+                    ml_probability = (double?)null,
+                    ml_decision = "allow",
                     threshold = (double?)null,
+                    warn_threshold = _options.SilradModel.WarnThreshold,
+                    block_threshold = _options.SilradModel.BlockThreshold,
                     decision = "allow",
+                    final_decision = "allow",
+                    final_decision_source = "MOCK_SCORER",
                     missing_features_count = (int?)null,
                     extra_features_count = (int?)null,
+                    model_name = "SILRAD Sysmon ML model",
+                    model_type = "Sysmon/SILRAD",
+                    model_scorer = "Mock",
+                    rest_endpoint = _options.Model.RestEndpoint,
+                    feature_count = features.Count,
                     dryRun = _options.DryRun,
                     reason = exception.Message,
                     action = "DryRun: REST Sysmon inference unavailable; no process was stopped."
@@ -215,40 +340,108 @@ public sealed class SysmonEventMonitor(
         }
     }
 
+    private string SuggestedFinalDecision(string? mlDecision)
+    {
+        if (string.Equals(_options.SilradModel.DecisionMode, "MlAdvisory", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(_options.SilradModel.DecisionMode, "MlEnforced", StringComparison.OrdinalIgnoreCase))
+        {
+            return string.IsNullOrWhiteSpace(mlDecision) ? "allow" : mlDecision;
+        }
+
+        return "allow";
+    }
+
+    private string FinalDecisionSource(ModelScore score)
+    {
+        if (string.Equals(score.Source, "MOCK_SCORER", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(score.DecisionSource, "MOCK_SCORER", StringComparison.OrdinalIgnoreCase))
+        {
+            return "MOCK_SCORER";
+        }
+
+        return _options.SilradModel.DecisionMode switch
+        {
+            var mode when string.Equals(mode, "MlEnforced", StringComparison.OrdinalIgnoreCase) => "SILRAD_ML_MODEL",
+            var mode when string.Equals(mode, "MlAdvisory", StringComparison.OrdinalIgnoreCase) => "HYBRID",
+            var mode when string.Equals(mode, "ReportingOnly", StringComparison.OrdinalIgnoreCase) => "HEURISTIC_BASELINE",
+            _ => "UNKNOWN"
+        };
+    }
+
+    private static double? FeatureValue(IReadOnlyDictionary<string, double> features, string key)
+    {
+        return features.TryGetValue(key, out var value)
+            ? value
+            : null;
+    }
+
+    private static bool IsSafeworkerEvent(SysmonEventRecord record)
+    {
+        return ContainsSafeworker(record.Image)
+            || ContainsSafeworker(record.CommandLine)
+            || ContainsSafeworker(record.ParentImage)
+            || ContainsSafeworker(record.ParentCommandLine);
+    }
+
+    private static bool IsPriorityAggregateCandidate(SysmonEventRecord record)
+    {
+        return IsSafeworkerEvent(record)
+            || IsUnderTestDirectory(record.TargetObject)
+            || IsUnderTestDirectory(record.Image)
+            || IsUnderTestDirectory(record.CommandLine);
+    }
+
+    private static bool ContainsSafeworker(string? value)
+    {
+        return !string.IsNullOrWhiteSpace(value)
+            && value.Contains("RansomwareDefense.SafeWorker", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsUnderTestDirectory(string? value)
+    {
+        return !string.IsNullOrWhiteSpace(value)
+            && value.Contains(@"C:\RansomwareDefenseTest", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static SysmonEventRecord ParseSysmonEvent(EventRecord eventRecord)
     {
         var data = ExtractEventData(eventRecord.ToXml());
         var eventId = eventRecord.Id;
+        var eventTypeName = EventTypeName(eventId);
+        var image = FirstNonEmpty(data, "Image", "SourceImage");
+        var targetObject = FirstNonEmpty(data, "TargetObject", "TargetFilename", "PipeName", "QueryName");
+        var eventType = FirstNonEmpty(data, "EventType", "Type");
+        var details = FirstNonEmpty(data, "Details", "Type", "QueryStatus");
 
         return new SysmonEventRecord
         {
             EventCode = eventId,
-            EventType = EventTypeName(eventId),
-            Image = Get(data, "Image"),
+            EventType = string.IsNullOrWhiteSpace(eventType) ? eventTypeName : eventType,
+            Image = image,
             CommandLine = Get(data, "CommandLine"),
             ParentImage = Get(data, "ParentImage"),
             ParentCommandLine = Get(data, "ParentCommandLine"),
             CurrentDirectory = Get(data, "CurrentDirectory"),
             Company = Get(data, "Company"),
             Description = Get(data, "Description"),
-            Details = Get(data, "Details"),
+            Details = details,
             GrantedAccess = Get(data, "GrantedAccess"),
             ImageLoaded = Get(data, "ImageLoaded"),
             IntegrityLevel = Get(data, "IntegrityLevel"),
             IsExecutable = Get(data, "IsExecutable"),
             OriginalFileName = Get(data, "OriginalFileName"),
             User = Get(data, "User"),
-            ProcessGuid = Get(data, "ProcessGuid"),
-            ProcessId = GetInt(data, "ProcessId"),
+            ProcessGuid = FirstNonEmpty(data, "ProcessGuid", "SourceProcessGUID"),
             ParentProcessGuid = Get(data, "ParentProcessGuid"),
             ParentProcessId = GetInt(data, "ParentProcessId"),
             ParentUser = Get(data, "ParentUser"),
-            TargetObject = Get(data, "TargetObject"),
+            TargetObject = targetObject,
             TargetImage = Get(data, "TargetImage"),
             TargetProcessGUID = Get(data, "TargetProcessGUID"),
             TargetProcessId = GetInt(data, "TargetProcessId"),
             TargetUser = Get(data, "TargetUser"),
             TerminalSessionId = GetInt(data, "TerminalSessionId"),
+            ProcessId = GetInt(data, "ProcessId", "SourceProcessId"),
             SourceThreadId = GetInt(data, "SourceThreadId"),
             SourceUser = Get(data, "SourceUser"),
             Product = Get(data, "Product"),
@@ -257,9 +450,31 @@ public sealed class SysmonEventMonitor(
             SignatureStatus = Get(data, "SignatureStatus"),
             Signed = Get(data, "Signed"),
             RuleName = Get(data, "RuleName"),
-            Task = EventTypeName(eventId),
+            Task = eventTypeName,
             UtcTime = GetDateTimeOffset(data, "UtcTime") ?? DateTimeOffset.UtcNow
         };
+    }
+
+    public static int[] ResolveConfiguredScoredEventIds(AgentOptions options)
+    {
+        IEnumerable<int> codes = options.SilradModel.ScoredEventCodes.Count > 0
+            ? options.SilradModel.ScoredEventCodes
+            : SilradModelOptions.DefaultScoredEventCodes;
+        return codes
+            .Where(code => code > 0)
+            .Distinct()
+            .OrderBy(code => code)
+            .ToArray();
+    }
+
+    public static string BuildEventLogQuery(IEnumerable<int> eventIds)
+    {
+        var clauses = eventIds
+            .Select(eventId => $"EventID={eventId.ToString(CultureInfo.InvariantCulture)}")
+            .ToArray();
+        return clauses.Length == 0
+            ? "*[System[(EventID=1)]]"
+            : $"*[System[({string.Join(" or ", clauses)})]]";
     }
 
     private static Dictionary<string, string> ExtractEventData(string xml)
@@ -282,9 +497,31 @@ public sealed class SysmonEventMonitor(
         return data.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value) ? value : string.Empty;
     }
 
-    private static int GetInt(IReadOnlyDictionary<string, string> data, string key)
+    private static string FirstNonEmpty(IReadOnlyDictionary<string, string> data, params string[] keys)
     {
-        return data.TryGetValue(key, out var value) && int.TryParse(value, out var parsed) ? parsed : 0;
+        foreach (var key in keys)
+        {
+            var value = Get(data, key);
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value;
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private static int GetInt(IReadOnlyDictionary<string, string> data, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            if (data.TryGetValue(key, out var value) && int.TryParse(value, out var parsed))
+            {
+                return parsed;
+            }
+        }
+
+        return 0;
     }
 
     private static DateTimeOffset? GetDateTimeOffset(IReadOnlyDictionary<string, string> data, string key)
@@ -302,9 +539,13 @@ public sealed class SysmonEventMonitor(
             7 => "Image Loaded",
             10 => "Process Access",
             11 => "File Create",
+            12 => "Registry Object Created/Deleted",
             13 => "Registry Value Set",
+            17 => "Pipe Created",
             15 => "File Create Stream Hash",
             22 => "DNS Query",
+            23 => "File Delete",
+            25 => "Process Tampering",
             _ => "unknown"
         };
     }

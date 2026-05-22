@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using RansomwareDefense.Agent.Attribution;
 using RansomwareDefense.Agent.Configuration;
+using RansomwareDefense.Agent.Detection;
 using RansomwareDefense.Agent.Features;
 using RansomwareDefense.Agent.Health;
 using RansomwareDefense.Agent.Inference;
@@ -28,6 +29,8 @@ public static class AgentServiceRegistration
         services.AddSingleton<CsvFeatureLogger>();
         services.AddSingleton<FileActivityTrainingLogger>();
         services.AddSingleton<SlidingWindowAggregator>();
+        services.AddSingleton<IAggregateEnforcementDispatcher, ImmediateAggregateEnforcementDispatcher>();
+        services.AddSingleton<SilradProcessWindowAggregator>();
         services.AddSingleton<ProcessAttributionService>();
         services.AddSingleton<FeatureColumnProvider>();
         services.AddSingleton<SysmonFeatureMapper>();

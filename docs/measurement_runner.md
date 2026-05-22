@@ -95,6 +95,20 @@ This mode is valid only with the `ControlledTerminationDemo` profile. It can ter
 
 ## Controlled encryption prevention
 
+Before switching to this profile, stop all Agent and SafeWorker processes. The measurement runner checks the active profile but does not switch profiles automatically.
+
+Check the active profile:
+
+```powershell
+.\scripts\print_current_profile.ps1
+```
+
+Switch to `ControlledEncryptionDemo`:
+
+```powershell
+.\scripts\switch_profile.ps1 -Profile ControlledEncryptionDemo
+```
+
 ```powershell
 .\scripts\run_measurement.ps1 `
   -MeasurementName "Controlled real encryption prevention" `
@@ -110,6 +124,60 @@ The prevention result is written to:
 
 ```text
 logs\controlled_encryption_prevention_report.json
+```
+
+Switch back to `DemoSafe` after the prevention measurement:
+
+```powershell
+.\scripts\switch_profile.ps1 -Profile DemoSafe
+```
+
+## Profile switching
+
+Profile check:
+
+```powershell
+.\scripts\print_current_profile.ps1
+```
+
+Switch to DemoSafe:
+
+```powershell
+.\scripts\switch_profile.ps1 -Profile DemoSafe
+```
+
+Switch to ControlledEncryptionDemo:
+
+```powershell
+.\scripts\switch_profile.ps1 -Profile ControlledEncryptionDemo
+```
+
+Prevention measurement workflow:
+
+1. Stop all Agent/SafeWorker processes.
+2. Switch profile:
+
+```powershell
+.\scripts\switch_profile.ps1 -Profile ControlledEncryptionDemo
+```
+
+3. Run the measurement:
+
+```powershell
+.\scripts\run_measurement.ps1 `
+  -MeasurementName "Controlled real encryption prevention validation" `
+  -MeasurementType "Controlled encryption prevention" `
+  -Profile ControlledEncryptionDemo `
+  -RunControlledEncryptionPrevention $true `
+  -StartAgent $true `
+  -AgentReadyTimeoutSeconds 60 `
+  -OpenDashboard $true
+```
+
+4. Switch back:
+
+```powershell
+.\scripts\switch_profile.ps1 -Profile DemoSafe
 ```
 
 ## Output files
@@ -226,6 +294,32 @@ Get-CimInstance Win32_Process |
 3. Dashboard ellenőrzése
 4. Thesis export ellenőrzése
 5. Eredmények archiválása
+
+## Testing
+
+Use the fast unit/default path during normal development. It excludes simulator and manual measurement paths that create many files or start SafeWorker:
+
+```powershell
+dotnet test .\agent-csharp\RansomwareDefense.Agent.Tests\RansomwareDefense.Agent.Tests.csproj --filter "Category!=Integration&Category!=LongRunning&Category!=Manual"
+```
+
+If only compilation is needed:
+
+```powershell
+dotnet build
+```
+
+Script/integration tests:
+
+```powershell
+dotnet test .\agent-csharp\RansomwareDefense.Agent.Tests\RansomwareDefense.Agent.Tests.csproj --filter "Category=Integration"
+```
+
+Long/manual tests:
+
+```powershell
+dotnet test .\agent-csharp\RansomwareDefense.Agent.Tests\RansomwareDefense.Agent.Tests.csproj --filter "Category=LongRunning|Category=Manual"
+```
 # Controlled Real Encryption Safety
 
 The DemoSafe measurement can include `controlled-real-encryption`. This scenario uses real AES encryption only on simulator-created files in `C:\RansomwareDefenseTest`, requires `.ransomware_defense_test_marker`, writes key/IV restore metadata to `logs\encryption_test`, and supports `controlled-real-encryption-restore`.

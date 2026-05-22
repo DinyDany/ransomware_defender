@@ -2,6 +2,7 @@ using Xunit;
 
 namespace RansomwareDefense.Agent.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class ScriptArchiveTests
 {
     [Fact]
@@ -374,7 +375,13 @@ public sealed class ScriptArchiveTests
         Assert.Contains("controlled-real-encryption-restore", script, StringComparison.Ordinal);
         Assert.Contains("prevention_successful", script, StringComparison.Ordinal);
         Assert.Contains("files_encrypted_before_termination", script, StringComparison.Ordinal);
+        Assert.Contains("ControlledEncryptionWorkerDelayMs", script, StringComparison.Ordinal);
+        Assert.Contains("--delay-ms $ControlledEncryptionWorkerDelayMs", script, StringComparison.Ordinal);
         Assert.Contains("restore_successful", script, StringComparison.Ordinal);
+        Assert.Contains("prevention_target_met", script, StringComparison.Ordinal);
+        Assert.Contains("prevention_target_files_before_termination", script, StringComparison.Ordinal);
+        Assert.Contains("$filesBeforeTermination -le $preventionTargetFilesBeforeTermination", script, StringComparison.Ordinal);
+        Assert.Contains("decision_source = $blockDecisionSource", script, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -408,12 +415,19 @@ public sealed class ScriptArchiveTests
         var thesis = File.ReadAllText(FindScript("export_thesis_package.ps1"));
 
         Assert.Contains("Controlled Real Encryption Prevention", dashboard, StringComparison.Ordinal);
-        Assert.Contains("files_encrypted_before_detection", dashboard, StringComparison.Ordinal);
+        Assert.Contains("files_encrypted_before_first_warn", dashboard, StringComparison.Ordinal);
+        Assert.Contains("files_encrypted_before_first_block", dashboard, StringComparison.Ordinal);
         Assert.Contains("files_encrypted_before_termination", dashboard, StringComparison.Ordinal);
+        Assert.Contains("prevention_target_met", dashboard, StringComparison.Ordinal);
+        Assert.Contains("decision_source", dashboard, StringComparison.Ordinal);
         Assert.Contains("restore_successful", dashboard, StringComparison.Ordinal);
-        Assert.Contains("Kontrollált titkosítási workload megakadályozása", thesis, StringComparison.Ordinal);
-        Assert.Contains("files_encrypted_before_detection", thesis, StringComparison.Ordinal);
+        Assert.Contains("Kontrollált valódi titkosítás megakadályozása", thesis, StringComparison.Ordinal);
+        Assert.Contains("files_encrypted_before_first_warn", thesis, StringComparison.Ordinal);
+        Assert.Contains("files_encrypted_before_first_block", thesis, StringComparison.Ordinal);
         Assert.Contains("files_encrypted_before_termination", thesis, StringComparison.Ordinal);
+        Assert.Contains("prevention_target_met", thesis, StringComparison.Ordinal);
+        Assert.Contains("beállított célérték", thesis, StringComparison.Ordinal);
+        Assert.Contains("prevention_events", dashboard, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -458,11 +472,16 @@ public sealed class ScriptArchiveTests
     {
         var script = File.ReadAllText(FindScript("export_dashboard.ps1"));
 
+        Assert.Contains("Overall status", script, StringComparison.Ordinal);
+        Assert.Contains("Active profile", script, StringComparison.Ordinal);
+        Assert.Contains("DryRun", script, StringComparison.Ordinal);
         Assert.Contains("Health check time", script, StringComparison.Ordinal);
         Assert.Contains("Age (seconds)", script, StringComparison.Ordinal);
-        Assert.Contains("Fresh health data", script, StringComparison.Ordinal);
-        Assert.Contains("healthDataFresh", script, StringComparison.Ordinal);
-        Assert.Contains("Health data may be stale", script, StringComparison.Ordinal);
+        Assert.Contains("Python API", script, StringComparison.Ordinal);
+        Assert.Contains("Sysmon log", script, StringComparison.Ordinal);
+        Assert.Contains("Response engine", script, StringComparison.Ordinal);
+        Assert.Contains("Feature columns", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("Fresh health data", script, StringComparison.Ordinal);
         Assert.Contains("last checked:", script, StringComparison.Ordinal);
         Assert.Contains("not a live status", script, StringComparison.Ordinal);
     }

@@ -1,13 +1,38 @@
+using Microsoft.Extensions.Options;
 using RansomwareDefense.Agent.Features;
 
 namespace RansomwareDefense.Agent.Inference;
 
 public sealed class FileActivityHeuristicScorer
 {
+    public const string ControlledEncryptionFastBlockSource = "CONTROLLED_ENCRYPTION_FAST_BLOCK";
+    public const string ControlledEncryptionFastBlockReason = "Controlled encryption-like file activity crossed the fast prevention threshold.";
+    private readonly AgentOptions _options;
+
+    public FileActivityHeuristicScorer()
+        : this(Options.Create(new AgentOptions()))
+    {
+    }
+
+    public FileActivityHeuristicScorer(IOptions<AgentOptions> options)
+    {
+        _options = options.Value;
+    }
+
     public ModelScore Score(FeatureVector features)
     {
         var isBackupLikeActivity = IsBackupLikeActivity(features);
         var isBuildLikeActivity = IsBuildLikeActivity(features);
+
+        if (ShouldFastBlockControlledEncryption(features))
+        {
+            return Block(
+                0.99,
+                ControlledEncryptionFastBlockReason,
+                source: ControlledEncryptionFastBlockSource,
+                category: "controlled_encryption_fast_block",
+                decisionSource: ControlledEncryptionFastBlockSource);
+        }
 
         if (IsEncryptionLikeActivity(features))
         {
@@ -127,6 +152,33 @@ public sealed class FileActivityHeuristicScorer
         return encryptedOutputSignal && rewriteOrRenameSignal;
     }
 
+    private bool ShouldFastBlockControlledEncryption(FeatureVector features)
+    {
+        if (!string.Equals(_options.Profile, "ControlledEncryptionDemo", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var fileThreshold = Math.Max(1, _options.ControlledEncryptionFastBlockThresholdFiles);
+        var eventThreshold = Math.Max(1, _options.ControlledEncryptionFastBlockThresholdEvents);
+        var analysis = features.ContextAnalysis;
+        var hasEncryptedOutput = analysis.EncryptedExtensionCount > 0
+            || analysis.CreatedEncryptedFileCount > 0
+            || analysis.OriginalToEncryptedRenameCount > 0;
+        if (!hasEncryptedOutput)
+        {
+            return false;
+        }
+
+        var encryptedFileSignal = Math.Max(
+            analysis.EncryptedExtensionCount,
+            Math.Max(analysis.CreatedEncryptedFileCount, analysis.OriginalToEncryptedRenameCount));
+
+        return features.total_events >= eventThreshold
+            || encryptedFileSignal >= fileThreshold
+            || analysis.ExtensionChangeCount >= fileThreshold;
+    }
+
     private static bool WouldBlockForCreateChangeVolume(FeatureVector features)
     {
         return features.changed_count >= 150;
@@ -169,9 +221,14 @@ public sealed class FileActivityHeuristicScorer
             HeuristicCategory: category);
     }
 
-    private static ModelScore Block(double riskScore, string reason)
+    private static ModelScore Block(
+        double riskScore,
+        string reason,
+        string source = "FILE_ACTIVITY_HEURISTIC",
+        string? category = null,
+        string? decisionSource = null)
     {
-        var category = reason.Contains("rename", StringComparison.OrdinalIgnoreCase)
+        category ??= reason.Contains("rename", StringComparison.OrdinalIgnoreCase)
             ? "mass_rename"
             : reason.Contains("delete", StringComparison.OrdinalIgnoreCase)
                 ? "mass_delete"
@@ -185,10 +242,11 @@ public sealed class FileActivityHeuristicScorer
             riskScore,
             reason,
             "block",
-            Source: "FILE_ACTIVITY_HEURISTIC",
+            Source: source,
             HeuristicOriginalDecision: "block",
             HeuristicFinalDecision: "block",
             DowngradeApplied: false,
-            HeuristicCategory: category);
+            HeuristicCategory: category,
+            DecisionSource: decisionSource ?? source);
     }
 }

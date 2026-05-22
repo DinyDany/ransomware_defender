@@ -162,16 +162,30 @@ Write-Host "Exporting thesis summary into run archive..."
 & (Join-Path $PSScriptRoot "export_test_report.ps1") -OutputDirectory $runDirectory
 
 $filesToArchive = @(
-    "events.jsonl",
-    "alerts.jsonl",
-    "response_actions.jsonl",
     "detection_report.json",
     "test_evaluation_report.json",
     "alert_report.json",
     "response_report.json",
+    "file_activity_model_comparison_report.json",
+    "benign_baseline_report.json",
     "health_status.json",
-    "controlled_encryption_restore_report.json"
+    "controlled_encryption_restore_report.json",
+    "controlled_termination_report.json",
+    "controlled_encryption_prevention_report.json"
 )
+
+$measurementScope = Get-CurrentMeasurementScope -SourceDirectory $logsDirectory -LogsDirectory $logsDirectory -MeasurementId $runId
+foreach ($relativePath in @("events.jsonl", "alerts.jsonl", "response_actions.jsonl")) {
+    $sourcePath = Join-Path $logsDirectory $relativePath
+    if (Test-Path -LiteralPath $sourcePath) {
+        Copy-ScopedJsonlFile `
+            -SourcePath $sourcePath `
+            -DestinationPath (Join-Path $runDirectory $relativePath) `
+            -Scope $measurementScope | Out-Null
+    } else {
+        Write-Warning "Archive source not found: $sourcePath"
+    }
+}
 
 foreach ($relativePath in $filesToArchive) {
     $sourcePath = Join-Path $logsDirectory $relativePath

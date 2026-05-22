@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Globalization;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -63,16 +64,22 @@ public sealed class DetectionReportService(
             var alertReport = await BuildAlertReportAsync(cancellationToken);
             var responseReport = await BuildResponseReportAsync(cancellationToken);
             var comparisonReport = await BuildFileActivityModelComparisonReportAsync(cancellationToken);
+            var silradReport = await BuildSilradMlDecisionReportAsync(cancellationToken);
+            var sysmonCoverageReport = await BuildSysmonEventCoverageReportAsync(cancellationToken);
             var detectionJson = JsonSerializer.Serialize(report, SerializerOptions);
             var testJson = JsonSerializer.Serialize(testReport, SerializerOptions);
             var alertJson = JsonSerializer.Serialize(alertReport, SerializerOptions);
             var responseJson = JsonSerializer.Serialize(responseReport, SerializerOptions);
             var comparisonJson = JsonSerializer.Serialize(comparisonReport, SerializerOptions);
+            var silradJson = JsonSerializer.Serialize(silradReport, SerializerOptions);
+            var sysmonCoverageJson = JsonSerializer.Serialize(sysmonCoverageReport, SerializerOptions);
             await WriteReportFileAsync(_options.DetectionReportPath, detectionJson, cancellationToken);
             await WriteReportFileAsync(_options.TestEvaluationReportPath, testJson, cancellationToken);
             await WriteReportFileAsync(_options.AlertReportPath, alertJson, cancellationToken);
             await WriteReportFileAsync(_options.ResponseReportPath, responseJson, cancellationToken);
             await WriteReportFileAsync(_options.FileActivityModelComparisonReportPath, comparisonJson, cancellationToken);
+            await WriteReportFileAsync(_options.SilradMlDecisionReportPath, silradJson, cancellationToken);
+            await WriteReportFileAsync(_options.SysmonEventCoverageReportPath, sysmonCoverageJson, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -110,6 +117,31 @@ public sealed class DetectionReportService(
             ? FilterScenarioRunsToMeasurement(await ReadScenarioRunsAsync(logPath, cancellationToken), metadata)
             : [];
         return FileActivityModelComparisonReport.FromDecisions(ApplyScenarioMetadata(decisions, scenarioRuns));
+    }
+
+    public async Task<SilradMlDecisionReport> BuildSilradMlDecisionReportAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var metadata = await ReadMeasurementMetadataAsync(cancellationToken);
+        var logPath = Path.GetFullPath(_options.JsonLogPath);
+        var decisions = File.Exists(logPath)
+            ? await ReadDecisionsAsync(logPath, cancellationToken)
+            : [];
+        return SilradMlDecisionReport.FromDecisions(decisions, metadata, _options);
+    }
+
+    public async Task<SysmonEventCoverageReport> BuildSysmonEventCoverageReportAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var metadata = await ReadMeasurementMetadataAsync(cancellationToken);
+        var logPath = Path.GetFullPath(_options.JsonLogPath);
+        var sysmonEvents = File.Exists(logPath)
+            ? FilterSysmonEventsToMeasurement(await ReadSysmonEventsAsync(logPath, cancellationToken), metadata)
+            : [];
+        var decisions = File.Exists(logPath)
+            ? FilterDecisionsToMeasurement(await ReadDecisionsAsync(logPath, cancellationToken), metadata)
+            : [];
+        return SysmonEventCoverageReport.FromEvents(sysmonEvents, decisions, metadata, _options);
     }
 
     public async Task<TestEvaluationReport> BuildTestEvaluationReportAsync(
@@ -188,6 +220,36 @@ public sealed class DetectionReportService(
         }
 
         return decisions;
+    }
+
+    private static async Task<List<SysmonEventEntry>> ReadSysmonEventsAsync(
+        string logPath,
+        CancellationToken cancellationToken)
+    {
+        var events = new List<SysmonEventEntry>();
+        await using var stream = new FileStream(
+            logPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+
+        while (!reader.EndOfStream)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var line = await reader.ReadLineAsync(cancellationToken);
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            if (TryParseSysmonEvent(line, out var sysmonEvent))
+            {
+                events.Add(sysmonEvent);
+            }
+        }
+
+        return events;
     }
 
     private async Task<List<AlertRecord>> ReadAlertsAsync(
@@ -462,6 +524,15 @@ public sealed class DetectionReportService(
             .ToList();
     }
 
+    private static List<SysmonEventEntry> FilterSysmonEventsToMeasurement(
+        IReadOnlyList<SysmonEventEntry> events,
+        MeasurementMetadata metadata)
+    {
+        return events
+            .Where(sysmonEvent => BelongsToMeasurement(sysmonEvent.MeasurementId, sysmonEvent.Timestamp, metadata))
+            .ToList();
+    }
+
     private static List<ScenarioRunEntry> FilterScenarioRunsToMeasurement(
         IReadOnlyList<ScenarioRunEntry> runs,
         MeasurementMetadata metadata)
@@ -545,23 +616,110 @@ public sealed class DetectionReportService(
             using var document = JsonDocument.Parse(line);
             var root = document.RootElement;
             if (!TryGetString(root, "eventType", out var eventType)
-                || !string.Equals(eventType, "response_decision", StringComparison.OrdinalIgnoreCase)
+                || (!string.Equals(eventType, "response_decision", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(eventType, "SILRAD_ML_DECISION", StringComparison.OrdinalIgnoreCase))
                 || !root.TryGetProperty("payload", out var payload))
             {
                 return false;
             }
+            var isSilradPredictionEvent = string.Equals(eventType, "SILRAD_ML_DECISION", StringComparison.OrdinalIgnoreCase);
 
             TryGetString(payload, "decision", out var decisionText);
+            if (string.IsNullOrWhiteSpace(decisionText))
+            {
+                TryGetString(payload, "ml_decision", out decisionText);
+            }
             TryGetString(payload, "source", out var source);
+            TryGetString(payload, "decision_source", out var decisionSource);
+            TryGetString(payload, "final_decision_source", out var finalDecisionSource);
+            TryGetString(payload, "final_decision", out var finalDecision);
             TryGetString(payload, "image", out var image);
+            TryGetString(payload, "commandLine", out var commandLine);
+            if (string.IsNullOrWhiteSpace(commandLine))
+            {
+                TryGetString(payload, "command_line", out commandLine);
+            }
+            TryGetString(payload, "parentImage", out var parentImage);
+            if (string.IsNullOrWhiteSpace(parentImage))
+            {
+                TryGetString(payload, "parent_image", out parentImage);
+            }
+            TryGetString(payload, "parentCommandLine", out var parentCommandLine);
+            if (string.IsNullOrWhiteSpace(parentCommandLine))
+            {
+                TryGetString(payload, "parent_command_line", out parentCommandLine);
+            }
+            TryGetString(payload, "targetObject", out var targetObject);
+            if (string.IsNullOrWhiteSpace(targetObject))
+            {
+                TryGetString(payload, "target_object", out targetObject);
+            }
+            TryGetString(payload, "targetImage", out var targetImage);
+            if (string.IsNullOrWhiteSpace(targetImage))
+            {
+                TryGetString(payload, "target_image", out targetImage);
+            }
+            TryGetString(payload, "process_name", out var processName);
+            TryGetString(payload, "parent_process_name", out var parentProcessName);
             TryGetString(payload, "reason", out var reason);
             TryGetString(payload, "action", out var action);
             TryGetString(payload, "eventType", out var sysmonEventType);
+            if (string.IsNullOrWhiteSpace(sysmonEventType))
+            {
+                TryGetString(payload, "event_type", out sysmonEventType);
+            }
+            TryGetString(payload, "processGuid", out var processGuid);
+            if (string.IsNullOrWhiteSpace(processGuid))
+            {
+                TryGetString(payload, "process_guid", out processGuid);
+            }
             TryGetInt(payload, "processId", out var processId);
+            if (!processId.HasValue)
+            {
+                TryGetInt(payload, "process_id", out processId);
+            }
             TryGetInt(payload, "eventCode", out var eventCode);
+            if (!eventCode.HasValue)
+            {
+                TryGetInt(payload, "event_code", out eventCode);
+            }
             TryGetDouble(payload, "ransomware_probability", out var probability);
+            TryGetDouble(payload, "ml_probability", out var mlProbability);
             TryGetDouble(payload, "risk_score", out var riskScore);
             TryGetDouble(payload, "threshold", out var threshold);
+            TryGetDouble(payload, "warn_threshold", out var warnThreshold);
+            TryGetDouble(payload, "block_threshold", out var blockThreshold);
+            TryGetString(payload, "ml_decision_source", out var mlDecisionSource);
+            TryGetString(payload, "ml_reason", out var mlReason);
+            TryGetString(payload, "model_name", out var modelName);
+            TryGetString(payload, "model_type", out var modelType);
+            TryGetString(payload, "model_scorer", out var modelScorer);
+            TryGetString(payload, "rest_endpoint", out var restEndpoint);
+            TryGetInt(payload, "feature_count", out var featureCount);
+            TryGetInt(payload, "expected_feature_count", out var expectedFeatureCount);
+            TryGetInt(payload, "non_zero_feature_count", out var nonZeroFeatureCount);
+            TryGetStringList(payload, "missing_features", out var missingFeatures);
+            if (missingFeatures is null)
+            {
+                TryGetStringList(payload, "missing_feature_columns", out missingFeatures);
+            }
+            TryGetStringList(payload, "extra_features", out var extraFeatures);
+            if (extraFeatures is null)
+            {
+                TryGetStringList(payload, "extra_feature_columns", out extraFeatures);
+            }
+            TryGetStringList(payload, "expected_feature_columns", out var expectedFeatureColumns);
+            TryGetStringList(payload, "received_feature_columns", out var receivedFeatureColumns);
+            TryGetBool(payload, "all_expected_features_present", out var allExpectedFeaturesPresent);
+            TryGetBool(payload, "silrad_model_loaded", out var silradModelLoaded);
+            TryGetBool(payload, "silrad_using_mock_model", out var silradUsingMockModel);
+            if (!silradUsingMockModel.HasValue)
+            {
+                TryGetBool(payload, "using_mock_model", out silradUsingMockModel);
+            }
+            TryGetString(payload, "heuristic_baseline_decision", out var heuristicBaselineDecision);
+            TryGetString(payload, "heuristic_reason", out var heuristicReason);
+            TryGetBool(payload, "ml_vs_heuristic_agreement", out var mlVsHeuristicAgreement);
             TryGetBool(payload, "file_activity_model_available", out var fileActivityModelAvailable);
             TryGetDouble(payload, "file_activity_model_probability", out var fileActivityModelProbability);
             TryGetString(payload, "file_activity_model_decision", out var fileActivityModelDecision);
@@ -598,7 +756,15 @@ public sealed class DetectionReportService(
                 reason,
                 action,
                 image,
+                commandLine,
+                parentImage,
+                parentCommandLine,
+                targetObject,
+                targetImage,
+                processName,
+                parentProcessName,
                 processId,
+                processGuid,
                 eventCode,
                 sysmonEventType,
                 features,
@@ -619,11 +785,91 @@ public sealed class DetectionReportService(
                 downgradeApplied,
                 downgradeReason,
                 heuristicCategory,
+                decisionSource,
+                finalDecisionSource,
+                finalDecision,
+                mlProbability,
+                mlDecisionSource,
+                mlReason,
+                modelName,
+                modelType,
+                modelScorer,
+                restEndpoint,
+                featureCount,
+                expectedFeatureCount,
+                nonZeroFeatureCount,
+                missingFeatures,
+                extraFeatures,
+                expectedFeatureColumns,
+                receivedFeatureColumns,
+                allExpectedFeaturesPresent,
+                silradModelLoaded,
+                silradUsingMockModel,
+                warnThreshold,
+                blockThreshold,
+                heuristicBaselineDecision,
+                heuristicReason,
+                mlVsHeuristicAgreement,
                 null,
                 null,
                 null,
                 null,
                 null,
+                measurementId,
+                isSilradPredictionEvent);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryParseSysmonEvent(string line, out SysmonEventEntry sysmonEvent)
+    {
+        sysmonEvent = default;
+
+        try
+        {
+            using var document = JsonDocument.Parse(line);
+            var root = document.RootElement;
+            if (!TryGetString(root, "eventType", out var eventType)
+                || !string.Equals(eventType, "sysmon_event", StringComparison.OrdinalIgnoreCase)
+                || !root.TryGetProperty("payload", out var payload)
+                || !payload.TryGetProperty("sysmon", out var sysmon))
+            {
+                return false;
+            }
+
+            TryGetTimestamp(root, out var timestamp);
+            TryGetMeasurementId(root, payload, out var measurementId);
+            TryGetInt(sysmon, "eventCode", out var eventCode);
+            TryGetString(sysmon, "eventType", out var sysmonEventType);
+            TryGetString(sysmon, "image", out var image);
+            TryGetString(sysmon, "commandLine", out var commandLine);
+            TryGetString(sysmon, "parentImage", out var parentImage);
+            TryGetString(sysmon, "parentCommandLine", out var parentCommandLine);
+            TryGetInt(sysmon, "processId", out var processId);
+            TryGetString(sysmon, "processGuid", out var processGuid);
+            TryGetString(sysmon, "targetObject", out var targetObject);
+            TryGetString(sysmon, "targetImage", out var targetImage);
+            TryGetString(sysmon, "task", out var task);
+            TryGetInt(payload, "feature_count", out var featureCount);
+
+            sysmonEvent = new SysmonEventEntry(
+                timestamp,
+                eventCode,
+                sysmonEventType,
+                image,
+                commandLine,
+                parentImage,
+                parentCommandLine,
+                processId,
+                processGuid,
+                targetObject,
+                targetImage,
+                task,
+                featureCount,
                 measurementId);
             return true;
         }
@@ -809,6 +1055,29 @@ public sealed class DetectionReportService(
         return false;
     }
 
+    private static bool TryGetStringList(JsonElement element, string propertyName, out IReadOnlyList<string>? value)
+    {
+        value = null;
+        if (!element.TryGetProperty(propertyName, out var property)
+            || property.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            return false;
+        }
+
+        if (property.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        value = property
+            .EnumerateArray()
+            .Select(item => item.ValueKind == JsonValueKind.String ? item.GetString() : item.ToString())
+            .Where(item => !string.IsNullOrWhiteSpace(item))
+            .Select(item => item!)
+            .ToList();
+        return true;
+    }
+
     private static bool TryGetTimestamp(JsonElement element, out DateTimeOffset? value)
     {
         value = null;
@@ -899,7 +1168,8 @@ public sealed class DetectionReportService(
     private static bool IsFileActivitySource(string? source)
     {
         return !string.IsNullOrWhiteSpace(source)
-            && source.Contains("FILE_ACTIVITY", StringComparison.OrdinalIgnoreCase);
+            && (source.Contains("FILE_ACTIVITY", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(source, "CONTROLLED_ENCRYPTION_FAST_BLOCK", StringComparison.OrdinalIgnoreCase));
     }
 
     private static string ScenarioTypeFor(string? scenario)
@@ -956,6 +1226,8 @@ public sealed class DetectionReportService(
             "suspicious-rename" => "warn_or_block",
             "controlled-real-encryption" => "warn_or_block",
             "controlled-termination-demo" => "controlled_termination",
+            "advanced-ransomware-like" => "process_window_warn_or_block",
+            "controlled-ransomware-like-advanced" => "process_window_warn_or_block",
             _ => "unknown"
         };
     }
@@ -971,7 +1243,15 @@ public readonly record struct DecisionEntry(
     string? Reason,
     string? Action,
     string? Image,
+    string? CommandLine,
+    string? ParentImage,
+    string? ParentCommandLine,
+    string? TargetObject,
+    string? TargetImage,
+    string? ProcessName,
+    string? ParentProcessName,
     int? ProcessId,
+    string? ProcessGuid,
     int? EventCode,
     string? EventType,
     IReadOnlyDictionary<string, object?>? Features,
@@ -992,11 +1272,53 @@ public readonly record struct DecisionEntry(
     bool? DowngradeApplied,
     string? DowngradeReason,
     string? HeuristicCategory,
+    string? DecisionSource,
+    string? FinalDecisionSource,
+    string? FinalDecision,
+    double? MlProbability,
+    string? MlDecisionSource,
+    string? MlReason,
+    string? ModelName,
+    string? ModelType,
+    string? ModelScorer,
+    string? RestEndpoint,
+    int? FeatureCount,
+    int? ExpectedFeatureCount,
+    int? NonZeroFeatureCount,
+    IReadOnlyList<string>? MissingFeatures,
+    IReadOnlyList<string>? ExtraFeatures,
+    IReadOnlyList<string>? ExpectedFeatureColumns,
+    IReadOnlyList<string>? ReceivedFeatureColumns,
+    bool? AllExpectedFeaturesPresent,
+    bool? SilradModelLoaded,
+    bool? SilradUsingMockModel,
+    double? WarnThreshold,
+    double? BlockThreshold,
+    string? HeuristicBaselineDecision,
+    string? HeuristicReason,
+    bool? MlVsHeuristicAgreement,
     string? Scenario,
     string? ScenarioType,
     int? Label,
     string? ExpectedResult,
     string? RunId,
+    string? MeasurementId,
+    bool IsSilradPredictionEvent = false);
+
+public readonly record struct SysmonEventEntry(
+    DateTimeOffset? Timestamp,
+    int? EventCode,
+    string? EventType,
+    string? Image,
+    string? CommandLine,
+    string? ParentImage,
+    string? ParentCommandLine,
+    int? ProcessId,
+    string? ProcessGuid,
+    string? TargetObject,
+    string? TargetImage,
+    string? Task,
+    int? FeatureCount,
     string? MeasurementId);
 
 public sealed record DetectionReport(
@@ -1356,6 +1678,7 @@ public sealed record ResponseReport(
     [property: JsonPropertyName("real_actions")] int RealActions,
     [property: JsonPropertyName("attempted_real_actions")] int AttemptedRealActions,
     [property: JsonPropertyName("successful_test_terminations")] int SuccessfulTestTerminations,
+    [property: JsonPropertyName("successful_controlled_encryption_terminations")] int SuccessfulControlledEncryptionTerminations,
     [property: JsonPropertyName("denied_terminations")] int DeniedTerminations,
     [property: JsonPropertyName("latest_actions")] IReadOnlyList<ResponseActionRecord> LatestActions,
     [property: JsonPropertyName("actions_by_source")] IReadOnlyList<ResponseActionSourceSummary> ActionsBySource)
@@ -1376,6 +1699,13 @@ public sealed record ResponseReport(
             actions.Count(action =>
                 string.Equals(action.RealActionResult, "terminated", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(action.RealActionResult, "controlled_test_process_terminated", StringComparison.OrdinalIgnoreCase)),
+            actions.Count(action =>
+                string.Equals(action.RealActionResult, "controlled_test_process_terminated", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(action.TargetProcessName, "RansomwareDefense.SafeWorker", StringComparison.OrdinalIgnoreCase)
+                && action.TerminationReason.Contains("Controlled encryption", StringComparison.OrdinalIgnoreCase)
+                && action.TargetProcessPath?.Contains(
+                    @"\simulator\RansomwareDefense.SafeWorker\",
+                    StringComparison.OrdinalIgnoreCase) == true),
             actions.Count(action => !action.TerminationAllowed),
             actions.OrderByDescending(action => action.Timestamp).Take(10).ToList(),
             actions
@@ -1396,6 +1726,645 @@ public sealed record ResponseActionSourceSummary(
     [property: JsonPropertyName("action_count")] int ActionCount,
     [property: JsonPropertyName("dry_run_actions")] int DryRunActions,
     [property: JsonPropertyName("real_actions")] int RealActions);
+
+public sealed record SysmonEventCoverageReport(
+    [property: JsonPropertyName("measurement_id")] string MeasurementId,
+    [property: JsonPropertyName("generated_at")] DateTimeOffset GeneratedAt,
+    [property: JsonPropertyName("active_profile")] string ActiveProfile,
+    [property: JsonPropertyName("total_sysmon_events_seen")] int TotalSysmonEventsSeen,
+    [property: JsonPropertyName("total_sysmon_events_scored_by_silrad")] int TotalSysmonEventsScoredBySilrad,
+    [property: JsonPropertyName("event_code_counts")] IReadOnlyDictionary<string, int> EventCodeCounts,
+    [property: JsonPropertyName("observed_event_code_counts")] IReadOnlyDictionary<string, int> ObservedEventCodeCounts,
+    [property: JsonPropertyName("safeworker_event_code_counts")] IReadOnlyDictionary<string, int> SafeworkerEventCodeCounts,
+    [property: JsonPropertyName("test_directory_event_count")] int TestDirectoryEventCount,
+    [property: JsonPropertyName("target_object_event_count")] int TargetObjectEventCount,
+    [property: JsonPropertyName("process_create_event_count")] int ProcessCreateEventCount,
+    [property: JsonPropertyName("file_create_event_count")] int FileCreateEventCount,
+    [property: JsonPropertyName("file_delete_event_count")] int FileDeleteEventCount,
+    [property: JsonPropertyName("registry_event_count")] int RegistryEventCount,
+    [property: JsonPropertyName("configured_scored_event_codes")] IReadOnlyList<int> ConfiguredScoredEventCodes,
+    [property: JsonPropertyName("missing_expected_event_codes")] IReadOnlyList<int> MissingExpectedEventCodes,
+    [property: JsonPropertyName("file_related_event_count")] int FileRelatedEventCount,
+    [property: JsonPropertyName("registry_related_event_count")] int RegistryRelatedEventCount,
+    [property: JsonPropertyName("process_access_event_count")] int ProcessAccessEventCount,
+    [property: JsonPropertyName("image_load_event_count")] int ImageLoadEventCount,
+    [property: JsonPropertyName("dns_event_count")] int DnsEventCount,
+    [property: JsonPropertyName("file_event_coverage_warning")] bool FileEventCoverageWarning,
+    [property: JsonPropertyName("warning_text")] string? WarningText,
+    [property: JsonPropertyName("scored_event_code_counts")] IReadOnlyDictionary<string, int> ScoredEventCodeCounts,
+    [property: JsonPropertyName("unscored_event_code_counts")] IReadOnlyDictionary<string, int> UnscoredEventCodeCounts,
+    [property: JsonPropertyName("sample_safeworker_events")] IReadOnlyList<SysmonEventSample> SampleSafeworkerEvents,
+    [property: JsonPropertyName("sample_test_directory_events")] IReadOnlyList<SysmonEventSample> SampleTestDirectoryEvents)
+{
+    public static SysmonEventCoverageReport FromEvents(
+        IReadOnlyList<SysmonEventEntry> events,
+        IReadOnlyList<DecisionEntry> decisions,
+        MeasurementMetadata metadata,
+        AgentOptions options)
+    {
+        var scored = decisions
+            .Where(decision => string.Equals(decision.Source, "SILRAD_ML_MODEL", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(decision.MlDecisionSource, "SILRAD_ML_MODEL", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(decision.Source, "MOCK_SCORER", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(decision.MlDecisionSource, "MOCK_SCORER", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var scoredCodes = scored
+            .Where(decision => decision.EventCode.HasValue)
+            .Select(decision => decision.EventCode!.Value)
+            .ToHashSet();
+        var unscoredEvents = events
+            .Where(sysmonEvent => sysmonEvent.EventCode.HasValue && !scoredCodes.Contains(sysmonEvent.EventCode.Value))
+            .ToList();
+        var configuredCodes = ResolveConfiguredScoredEventCodes(options);
+        var observedCodes = events
+            .Where(sysmonEvent => sysmonEvent.EventCode.HasValue)
+            .Select(sysmonEvent => sysmonEvent.EventCode!.Value)
+            .ToHashSet();
+        var missingExpectedCodes = configuredCodes
+            .Where(code => !observedCodes.Contains(code))
+            .ToList();
+        var fileRelatedEventCount = events.Count(sysmonEvent => IsFileRelatedEventCode(sysmonEvent.EventCode));
+        var fileEventCoverageWarning = configuredCodes.Any(code => code is 11 or 23)
+            && !observedCodes.Contains(11)
+            && !observedCodes.Contains(23);
+        var warningText = fileEventCoverageWarning
+            ? "No Sysmon file create/delete events were observed during the measurement. Check Sysmon configuration."
+            : null;
+        var eventCodeCounts = CountByCode(events.Select(sysmonEvent => sysmonEvent.EventCode));
+
+        return new SysmonEventCoverageReport(
+            metadata.MeasurementId,
+            DateTimeOffset.UtcNow,
+            metadata.ActiveProfile,
+            events.Count,
+            scored.Count,
+            eventCodeCounts,
+            eventCodeCounts,
+            CountByCode(events.Where(IsSafeworkerEvent).Select(sysmonEvent => sysmonEvent.EventCode)),
+            events.Count(IsTestDirectoryEvent),
+            events.Count(sysmonEvent => !string.IsNullOrWhiteSpace(sysmonEvent.TargetObject)),
+            events.Count(sysmonEvent => sysmonEvent.EventCode == 1),
+            events.Count(sysmonEvent => sysmonEvent.EventCode == 11),
+            events.Count(sysmonEvent => sysmonEvent.EventCode == 23 || sysmonEvent.EventCode == 26),
+            events.Count(sysmonEvent => sysmonEvent.EventCode == 12 || sysmonEvent.EventCode == 13 || sysmonEvent.EventCode == 14),
+            configuredCodes,
+            missingExpectedCodes,
+            fileRelatedEventCount,
+            events.Count(sysmonEvent => IsRegistryRelatedEventCode(sysmonEvent.EventCode)),
+            events.Count(sysmonEvent => sysmonEvent.EventCode == 10),
+            events.Count(sysmonEvent => sysmonEvent.EventCode == 7),
+            events.Count(sysmonEvent => sysmonEvent.EventCode == 22),
+            fileEventCoverageWarning,
+            warningText,
+            CountByCode(scored.Select(decision => decision.EventCode)),
+            CountByCode(unscoredEvents.Select(sysmonEvent => sysmonEvent.EventCode)),
+            events
+                .Where(IsSafeworkerEvent)
+                .OrderByDescending(sysmonEvent => sysmonEvent.Timestamp ?? DateTimeOffset.MinValue)
+                .Take(10)
+                .Select(SysmonEventSample.FromEvent)
+                .ToList(),
+            events
+                .Where(IsTestDirectoryEvent)
+                .OrderByDescending(sysmonEvent => sysmonEvent.Timestamp ?? DateTimeOffset.MinValue)
+                .Take(10)
+                .Select(SysmonEventSample.FromEvent)
+                .ToList());
+    }
+
+    private static IReadOnlyList<int> ResolveConfiguredScoredEventCodes(AgentOptions options)
+    {
+        IEnumerable<int> codes = options.SilradModel.ScoredEventCodes.Count > 0
+            ? options.SilradModel.ScoredEventCodes
+            : SilradModelOptions.DefaultScoredEventCodes;
+        return codes
+            .Where(code => code > 0)
+            .Distinct()
+            .OrderBy(code => code)
+            .ToList();
+    }
+
+    private static bool IsFileRelatedEventCode(int? eventCode)
+    {
+        return eventCode is 2 or 11 or 15 or 23 or 25 or 26;
+    }
+
+    private static bool IsRegistryRelatedEventCode(int? eventCode)
+    {
+        return eventCode is 12 or 13 or 14;
+    }
+
+    private static IReadOnlyDictionary<string, int> CountByCode(IEnumerable<int?> codes)
+    {
+        return codes
+            .Where(code => code.HasValue)
+            .GroupBy(code => code!.Value)
+            .OrderBy(group => group.Key)
+            .ToDictionary(group => group.Key.ToString(CultureInfo.InvariantCulture), group => group.Count(), StringComparer.Ordinal);
+    }
+
+    private static bool IsSafeworkerEvent(SysmonEventEntry sysmonEvent)
+    {
+        return ContainsSafeworker(sysmonEvent.Image)
+            || ContainsSafeworker(sysmonEvent.CommandLine)
+            || ContainsSafeworker(sysmonEvent.ParentImage)
+            || ContainsSafeworker(sysmonEvent.ParentCommandLine);
+    }
+
+    private static bool IsTestDirectoryEvent(SysmonEventEntry sysmonEvent)
+    {
+        return IsUnderTestDirectory(sysmonEvent.TargetObject)
+            || IsUnderTestDirectory(sysmonEvent.Image)
+            || IsUnderTestDirectory(sysmonEvent.CommandLine);
+    }
+
+    private static bool ContainsSafeworker(string? value)
+    {
+        return !string.IsNullOrWhiteSpace(value)
+            && value.Contains("RansomwareDefense.SafeWorker", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsUnderTestDirectory(string? value)
+    {
+        return !string.IsNullOrWhiteSpace(value)
+            && value.Contains(@"C:\RansomwareDefenseTest", StringComparison.OrdinalIgnoreCase);
+    }
+}
+
+public sealed record SysmonEventSample(
+    [property: JsonPropertyName("timestamp")] DateTimeOffset? Timestamp,
+    [property: JsonPropertyName("event_code")] int? EventCode,
+    [property: JsonPropertyName("event_type")] string? EventType,
+    [property: JsonPropertyName("image")] string? Image,
+    [property: JsonPropertyName("process_id")] int? ProcessId,
+    [property: JsonPropertyName("process_guid")] string? ProcessGuid,
+    [property: JsonPropertyName("command_line")] string? CommandLine,
+    [property: JsonPropertyName("parent_image")] string? ParentImage,
+    [property: JsonPropertyName("target_object")] string? TargetObject)
+{
+    public static SysmonEventSample FromEvent(SysmonEventEntry sysmonEvent)
+    {
+        return new SysmonEventSample(
+            sysmonEvent.Timestamp,
+            sysmonEvent.EventCode,
+            sysmonEvent.EventType,
+            sysmonEvent.Image,
+            sysmonEvent.ProcessId,
+            sysmonEvent.ProcessGuid,
+            sysmonEvent.CommandLine,
+            sysmonEvent.ParentImage,
+            sysmonEvent.TargetObject);
+    }
+}
+
+public sealed record SilradMlDecisionReport(
+    [property: JsonPropertyName("measurement_id")] string MeasurementId,
+    [property: JsonPropertyName("generated_at")] DateTimeOffset GeneratedAt,
+    [property: JsonPropertyName("active_profile")] string ActiveProfile,
+    [property: JsonPropertyName("primary_detection_model")] string PrimaryDetectionModel,
+    [property: JsonPropertyName("model_source")] string ModelSource,
+    [property: JsonPropertyName("model_scorer")] string ModelScorer,
+    [property: JsonPropertyName("rest_endpoint")] string RestEndpoint,
+    [property: JsonPropertyName("feature_count")] int FeatureCount,
+    [property: JsonPropertyName("decision_mode")] string DecisionMode,
+    [property: JsonPropertyName("warn_threshold")] double WarnThreshold,
+    [property: JsonPropertyName("block_threshold")] double BlockThreshold,
+    [property: JsonPropertyName("rest_api_status")] string RestApiStatus,
+    [property: JsonPropertyName("silrad_model_loaded")] bool SilradModelLoaded,
+    [property: JsonPropertyName("silrad_using_mock_model")] bool SilradUsingMockModel,
+    [property: JsonPropertyName("total_ml_decisions")] int TotalMlDecisions,
+    [property: JsonPropertyName("ml_allow_count")] int MlAllowCount,
+    [property: JsonPropertyName("ml_warn_count")] int MlWarnCount,
+    [property: JsonPropertyName("ml_block_count")] int MlBlockCount,
+    [property: JsonPropertyName("max_ml_probability")] double MaxMlProbability,
+    [property: JsonPropertyName("average_ml_probability")] double AverageMlProbability,
+    [property: JsonPropertyName("first_ml_warn_at")] DateTimeOffset? FirstMlWarnAt,
+    [property: JsonPropertyName("first_ml_block_at")] DateTimeOffset? FirstMlBlockAt,
+    [property: JsonPropertyName("final_decision_source_counts")] IReadOnlyDictionary<string, int> FinalDecisionSourceCounts,
+    [property: JsonPropertyName("heuristic_agreement_count")] int HeuristicAgreementCount,
+    [property: JsonPropertyName("heuristic_disagreement_count")] int HeuristicDisagreementCount,
+    [property: JsonPropertyName("total_safeworker_ml_decisions")] int TotalSafeworkerMlDecisions,
+    [property: JsonPropertyName("safeworker_ml_allow_count")] int SafeworkerMlAllowCount,
+    [property: JsonPropertyName("safeworker_ml_warn_count")] int SafeworkerMlWarnCount,
+    [property: JsonPropertyName("safeworker_ml_block_count")] int SafeworkerMlBlockCount,
+    [property: JsonPropertyName("max_safeworker_ml_probability")] double MaxSafeworkerMlProbability,
+    [property: JsonPropertyName("first_safeworker_ml_decision_at")] DateTimeOffset? FirstSafeworkerMlDecisionAt,
+    [property: JsonPropertyName("first_safeworker_ml_block_at")] DateTimeOffset? FirstSafeworkerMlBlockAt,
+    [property: JsonPropertyName("probability_constant_warning")] bool ProbabilityConstantWarning,
+    [property: JsonPropertyName("probability_unique_values")] IReadOnlyList<double> ProbabilityUniqueValues,
+    [property: JsonPropertyName("possible_causes")] IReadOnlyList<string> PossibleCauses,
+    [property: JsonPropertyName("expected_feature_columns")] IReadOnlyList<string> ExpectedFeatureColumns,
+    [property: JsonPropertyName("received_feature_columns")] IReadOnlyList<string> ReceivedFeatureColumns,
+    [property: JsonPropertyName("missing_feature_columns")] IReadOnlyList<string> MissingFeatureColumns,
+    [property: JsonPropertyName("extra_feature_columns")] IReadOnlyList<string> ExtraFeatureColumns,
+    [property: JsonPropertyName("all_expected_features_present")] bool AllExpectedFeaturesPresent,
+    [property: JsonPropertyName("prediction_events_found")] int PredictionEventsFound,
+    [property: JsonPropertyName("prediction_events_in_scope")] int PredictionEventsInScope,
+    [property: JsonPropertyName("prediction_events_out_of_scope")] int PredictionEventsOutOfScope,
+    [property: JsonPropertyName("prediction_events_missing_measurement_id")] int PredictionEventsMissingMeasurementId,
+    [property: JsonPropertyName("report_scope_start")] DateTimeOffset? ReportScopeStart,
+    [property: JsonPropertyName("report_scope_end")] DateTimeOffset? ReportScopeEnd,
+    [property: JsonPropertyName("scored_event_code_counts")] IReadOnlyDictionary<string, int> ScoredEventCodeCounts,
+    [property: JsonPropertyName("max_probability_by_event_code")] IReadOnlyDictionary<string, double> MaxProbabilityByEventCode,
+    [property: JsonPropertyName("ml_decision_counts_by_event_code")] IReadOnlyDictionary<string, IReadOnlyDictionary<string, int>> MlDecisionCountsByEventCode,
+    [property: JsonPropertyName("safeworker_scored_event_code_counts")] IReadOnlyDictionary<string, int> SafeworkerScoredEventCodeCounts,
+    [property: JsonPropertyName("test_directory_scored_event_code_counts")] IReadOnlyDictionary<string, int> TestDirectoryScoredEventCodeCounts,
+    [property: JsonPropertyName("file_related_ml_decisions")] int FileRelatedMlDecisions,
+    [property: JsonPropertyName("file_related_max_probability")] double FileRelatedMaxProbability,
+    [property: JsonPropertyName("registry_related_ml_decisions")] int RegistryRelatedMlDecisions,
+    [property: JsonPropertyName("registry_related_max_probability")] double RegistryRelatedMaxProbability,
+    [property: JsonPropertyName("latest_decisions")] IReadOnlyList<SilradMlDecisionTrace> LatestDecisions)
+{
+    public static SilradMlDecisionReport FromDecisions(
+        IReadOnlyList<DecisionEntry> decisions,
+        MeasurementMetadata metadata,
+        AgentOptions options)
+    {
+        var reportScopeStart = metadata.StartedAt?.ToUniversalTime();
+        var reportScopeEnd = (metadata.FinishedAt ?? DateTimeOffset.UtcNow).ToUniversalTime().AddSeconds(30);
+        var predictionEvents = decisions
+            .Where(decision => decision.IsSilradPredictionEvent)
+            .ToList();
+        var predictionEventsInScope = predictionEvents
+            .Where(decision => BelongsToReportScope(decision, metadata))
+            .ToList();
+        var fallbackSilradDecisions = decisions
+            .Where(IsSilradDecision)
+            .Where(decision => BelongsToReportScope(decision, metadata))
+            .OrderBy(decision => decision.Timestamp ?? DateTimeOffset.MinValue)
+            .ToList();
+        var silradDecisions = (predictionEventsInScope.Count > 0 ? predictionEventsInScope : fallbackSilradDecisions)
+            .OrderBy(decision => decision.Timestamp ?? DateTimeOffset.MinValue)
+            .ToList();
+        var probabilities = silradDecisions
+            .Where(decision => decision.MlProbability.HasValue || decision.Probability.HasValue)
+            .Select(decision => Math.Round(decision.MlProbability ?? decision.Probability!.Value, 6))
+            .ToList();
+        var uniqueProbabilities = probabilities.Distinct().OrderBy(value => value).ToList();
+        var safeworkerDecisions = silradDecisions.Where(IsSafeworkerDecision).ToList();
+        var safeworkerProbabilities = safeworkerDecisions
+            .Where(decision => decision.MlProbability.HasValue || decision.Probability.HasValue)
+            .Select(decision => decision.MlProbability ?? decision.Probability!.Value)
+            .ToList();
+        var expectedColumns = silradDecisions
+            .Select(decision => decision.ExpectedFeatureColumns)
+            .FirstOrDefault(columns => columns is { Count: > 0 })
+            ?? [];
+        var receivedColumns = silradDecisions
+            .Select(decision => decision.ReceivedFeatureColumns)
+            .FirstOrDefault(columns => columns is { Count: > 0 })
+            ?? silradDecisions
+                .Select(decision => decision.Features?.Keys.ToList())
+                .FirstOrDefault(columns => columns is { Count: > 0 })
+            ?? [];
+        var missingColumns = expectedColumns.Except(receivedColumns, StringComparer.Ordinal).OrderBy(value => value).ToList();
+        var extraColumns = receivedColumns.Except(expectedColumns, StringComparer.Ordinal).OrderBy(value => value).ToList();
+        var probabilityConstantWarning = probabilities.Count > 1 && uniqueProbabilities.Count == 1;
+        var fileRelatedDecisions = silradDecisions.Where(decision => IsFileRelatedEventCode(decision.EventCode)).ToList();
+        var registryRelatedDecisions = silradDecisions.Where(decision => IsRegistryRelatedEventCode(decision.EventCode)).ToList();
+        var featureCount = silradDecisions
+            .Select(decision => decision.FeatureCount)
+            .FirstOrDefault(value => value.HasValue)
+            ?? FeatureCountFromLatestDecision(silradDecisions)
+            ?? 0;
+        var modelScorer = silradDecisions.Any(decision =>
+            string.Equals(decision.ModelScorer, "REST", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(decision.Source, "SILRAD_ML_MODEL", StringComparison.OrdinalIgnoreCase))
+            ? "REST"
+            : "Mock";
+        var restApiStatus = modelScorer == "REST"
+            ? "available"
+            : "degraded";
+
+        return new SilradMlDecisionReport(
+            metadata.MeasurementId,
+            DateTimeOffset.UtcNow,
+            metadata.ActiveProfile,
+            "SILRAD Sysmon ML model",
+            "SILRAD dataset",
+            modelScorer,
+            options.Model.RestEndpoint,
+            featureCount,
+            options.SilradModel.DecisionMode,
+            options.SilradModel.WarnThreshold,
+            options.SilradModel.BlockThreshold,
+            restApiStatus,
+            silradDecisions.Count > 0 && silradDecisions.All(decision => decision.SilradModelLoaded != false),
+            silradDecisions.Any(decision => decision.SilradUsingMockModel == true)
+                || string.Equals(modelScorer, "Mock", StringComparison.OrdinalIgnoreCase),
+            silradDecisions.Count,
+            silradDecisions.Count(decision => IsMlDecision(decision, "allow")),
+            silradDecisions.Count(decision => IsMlDecision(decision, "warn")),
+            silradDecisions.Count(decision => IsMlDecision(decision, "block")),
+            probabilities.Count == 0 ? 0 : probabilities.Max(),
+            probabilities.Count == 0 ? 0 : probabilities.Average(),
+            silradDecisions
+                .Where(decision => IsMlDecision(decision, "warn"))
+                .Select(decision => decision.Timestamp)
+                .FirstOrDefault(timestamp => timestamp.HasValue),
+            silradDecisions
+                .Where(decision => IsMlDecision(decision, "block"))
+                .Select(decision => decision.Timestamp)
+                .FirstOrDefault(timestamp => timestamp.HasValue),
+            silradDecisions
+                .GroupBy(decision => NormalizeSource(decision.FinalDecisionSource ?? decision.DecisionSource ?? "UNKNOWN"))
+                .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal),
+            silradDecisions.Count(decision => decision.MlVsHeuristicAgreement == true || decision.DecisionAgreement == true),
+            silradDecisions.Count(decision => decision.MlVsHeuristicAgreement == false || decision.DecisionAgreement == false),
+            safeworkerDecisions.Count,
+            safeworkerDecisions.Count(decision => IsMlDecision(decision, "allow")),
+            safeworkerDecisions.Count(decision => IsMlDecision(decision, "warn")),
+            safeworkerDecisions.Count(decision => IsMlDecision(decision, "block")),
+            safeworkerProbabilities.Count == 0 ? 0 : safeworkerProbabilities.Max(),
+            safeworkerDecisions.Select(decision => decision.Timestamp).FirstOrDefault(timestamp => timestamp.HasValue),
+            safeworkerDecisions
+                .Where(decision => IsMlDecision(decision, "block"))
+                .Select(decision => decision.Timestamp)
+                .FirstOrDefault(timestamp => timestamp.HasValue),
+            probabilityConstantWarning,
+            uniqueProbabilities,
+            probabilityConstantWarning
+                ?
+                [
+                    "mock scorer fallback",
+                    "insufficient feature variance",
+                    "only process creation events scored",
+                    "feature mapping mismatch"
+                ]
+                : [],
+            expectedColumns,
+            receivedColumns,
+            missingColumns,
+            extraColumns,
+            missingColumns.Count == 0,
+            predictionEvents.Count,
+            predictionEventsInScope.Count,
+            predictionEvents.Count - predictionEventsInScope.Count,
+            predictionEvents.Count(decision => string.IsNullOrWhiteSpace(decision.MeasurementId)),
+            reportScopeStart,
+            reportScopeEnd,
+            CountByCode(silradDecisions.Select(decision => decision.EventCode)),
+            MaxProbabilityByCode(silradDecisions),
+            DecisionCountsByCode(silradDecisions),
+            CountByCode(safeworkerDecisions.Select(decision => decision.EventCode)),
+            CountByCode(silradDecisions.Where(decision => IsUnderTestDirectory(decision.TargetObject)).Select(decision => decision.EventCode)),
+            fileRelatedDecisions.Count,
+            MaxProbability(fileRelatedDecisions),
+            registryRelatedDecisions.Count,
+            MaxProbability(registryRelatedDecisions),
+            silradDecisions
+                .OrderByDescending(decision => decision.Timestamp ?? DateTimeOffset.MinValue)
+                .Take(25)
+                .Select(SilradMlDecisionTrace.FromDecision)
+                .ToList());
+    }
+
+    private static IReadOnlyDictionary<string, int> CountByCode(IEnumerable<int?> codes)
+    {
+        return codes
+            .Where(code => code.HasValue)
+            .GroupBy(code => code!.Value)
+            .OrderBy(group => group.Key)
+            .ToDictionary(group => group.Key.ToString(CultureInfo.InvariantCulture), group => group.Count(), StringComparer.Ordinal);
+    }
+
+    private static IReadOnlyDictionary<string, double> MaxProbabilityByCode(IEnumerable<DecisionEntry> decisions)
+    {
+        return decisions
+            .Where(decision => decision.EventCode.HasValue && (decision.MlProbability.HasValue || decision.Probability.HasValue))
+            .GroupBy(decision => decision.EventCode!.Value)
+            .OrderBy(group => group.Key)
+            .ToDictionary(
+                group => group.Key.ToString(CultureInfo.InvariantCulture),
+                group => group.Max(decision => decision.MlProbability ?? decision.Probability ?? 0),
+                StringComparer.Ordinal);
+    }
+
+    private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, int>> DecisionCountsByCode(IEnumerable<DecisionEntry> decisions)
+    {
+        return decisions
+            .Where(decision => decision.EventCode.HasValue)
+            .GroupBy(decision => decision.EventCode!.Value)
+            .OrderBy(group => group.Key)
+            .ToDictionary(
+                group => group.Key.ToString(CultureInfo.InvariantCulture),
+                group => (IReadOnlyDictionary<string, int>)group
+                    .GroupBy(decision => decision.MlDecision ?? decision.Decision ?? "unknown", StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(decisionGroup => decisionGroup.Key, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(decisionGroup => decisionGroup.Key, decisionGroup => decisionGroup.Count(), StringComparer.OrdinalIgnoreCase),
+                StringComparer.Ordinal);
+    }
+
+    private static double MaxProbability(IEnumerable<DecisionEntry> decisions)
+    {
+        var values = decisions
+            .Where(decision => decision.MlProbability.HasValue || decision.Probability.HasValue)
+            .Select(decision => decision.MlProbability ?? decision.Probability!.Value)
+            .ToList();
+        return values.Count == 0 ? 0 : values.Max();
+    }
+
+    private static bool IsFileRelatedEventCode(int? eventCode)
+    {
+        return eventCode is 2 or 11 or 15 or 23 or 25 or 26;
+    }
+
+    private static bool IsRegistryRelatedEventCode(int? eventCode)
+    {
+        return eventCode is 12 or 13 or 14;
+    }
+
+    private static bool IsUnderTestDirectory(string? value)
+    {
+        return !string.IsNullOrWhiteSpace(value)
+            && value.Contains(@"C:\RansomwareDefenseTest", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsSilradDecision(DecisionEntry decision)
+    {
+        return string.Equals(decision.Source, "SILRAD_ML_MODEL", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(decision.Source, "MOCK_SCORER", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(decision.MlDecisionSource, "SILRAD_ML_MODEL", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(decision.MlDecisionSource, "MOCK_SCORER", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool BelongsToReportScope(DecisionEntry decision, MeasurementMetadata metadata)
+    {
+        if (!string.IsNullOrWhiteSpace(decision.MeasurementId))
+        {
+            return string.Equals(decision.MeasurementId, metadata.MeasurementId, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (!decision.Timestamp.HasValue || !metadata.StartedAt.HasValue)
+        {
+            return true;
+        }
+
+        var lowerBound = metadata.StartedAt.Value.ToUniversalTime();
+        var upperBound = (metadata.FinishedAt ?? DateTimeOffset.UtcNow).ToUniversalTime().AddSeconds(30);
+        var value = decision.Timestamp.Value.ToUniversalTime();
+        return value >= lowerBound && value <= upperBound;
+    }
+
+    private static bool IsMlDecision(DecisionEntry decision, string expected)
+    {
+        return string.Equals(decision.MlDecision ?? decision.Decision, expected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizeSource(string source)
+    {
+        return string.IsNullOrWhiteSpace(source)
+            ? "UNKNOWN"
+            : source.Trim();
+    }
+
+    private static bool IsSafeworkerDecision(DecisionEntry decision)
+    {
+        return ContainsSafeworker(decision.Image)
+            || ContainsSafeworker(decision.CommandLine)
+            || ContainsSafeworker(decision.ParentImage)
+            || ContainsSafeworker(decision.ParentCommandLine)
+            || ContainsSafeworker(decision.ProcessName)
+            || ContainsSafeworker(decision.ParentProcessName);
+    }
+
+    private static bool ContainsSafeworker(string? value)
+    {
+        return !string.IsNullOrWhiteSpace(value)
+            && value.Contains("RansomwareDefense.SafeWorker", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static int? FeatureCountFromLatestDecision(IReadOnlyList<DecisionEntry> decisions)
+    {
+        var featureCount = decisions
+            .Select(decision => decision.Features?.Count)
+            .FirstOrDefault(value => value.HasValue && value.Value > 0);
+        return featureCount is > 0 ? featureCount : null;
+    }
+}
+
+public sealed record SilradMlDecisionTrace(
+    [property: JsonPropertyName("timestamp")] DateTimeOffset? Timestamp,
+    [property: JsonPropertyName("event_code")] int? EventCode,
+    [property: JsonPropertyName("image")] string? Image,
+    [property: JsonPropertyName("process_id")] int? ProcessId,
+    [property: JsonPropertyName("process_guid")] string? ProcessGuid,
+    [property: JsonPropertyName("is_safeworker_event")] bool IsSafeworkerEvent,
+    [property: JsonPropertyName("process_name")] string? ProcessName,
+    [property: JsonPropertyName("parent_process_name")] string? ParentProcessName,
+    [property: JsonPropertyName("image_contains_safeworker")] bool ImageContainsSafeworker,
+    [property: JsonPropertyName("commandline_contains_safeworker")] bool CommandLineContainsSafeworker,
+    [property: JsonPropertyName("target_object_under_test_directory")] bool TargetObjectUnderTestDirectory,
+    [property: JsonPropertyName("target_object_path")] string? TargetObjectPath,
+    [property: JsonPropertyName("ml_probability")] double? MlProbability,
+    [property: JsonPropertyName("ml_decision")] string? MlDecision,
+    [property: JsonPropertyName("warn_threshold")] double? WarnThreshold,
+    [property: JsonPropertyName("block_threshold")] double? BlockThreshold,
+    [property: JsonPropertyName("heuristic_baseline_decision")] string? HeuristicBaselineDecision,
+    [property: JsonPropertyName("final_decision")] string? FinalDecision,
+    [property: JsonPropertyName("final_decision_source")] string? FinalDecisionSource,
+    [property: JsonPropertyName("reason")] string? Reason,
+    [property: JsonPropertyName("feature_summary")] IReadOnlyDictionary<string, object?>? FeatureSummary)
+{
+    public static SilradMlDecisionTrace FromDecision(DecisionEntry decision)
+    {
+        return new SilradMlDecisionTrace(
+            decision.Timestamp,
+            decision.EventCode,
+            decision.Image,
+            decision.ProcessId,
+            decision.ProcessGuid,
+            IsSafeworkerDecision(decision),
+            ResolveProcessName(decision),
+            ResolveParentProcessName(decision),
+            ContainsSafeworker(decision.Image),
+            ContainsSafeworker(decision.CommandLine),
+            IsUnderTestDirectory(decision.TargetObject),
+            string.IsNullOrWhiteSpace(decision.TargetObject) ? null : decision.TargetObject,
+            decision.MlProbability ?? decision.Probability,
+            decision.MlDecision ?? decision.Decision,
+            decision.WarnThreshold,
+            decision.BlockThreshold ?? decision.Threshold,
+            decision.HeuristicBaselineDecision ?? decision.HeuristicDecision,
+            decision.FinalDecision ?? decision.Decision,
+            decision.FinalDecisionSource ?? decision.DecisionSource,
+            decision.MlReason ?? decision.Reason,
+            BuildFeatureSummary(decision.Features));
+    }
+
+    private static IReadOnlyDictionary<string, object?>? BuildFeatureSummary(IReadOnlyDictionary<string, object?>? features)
+    {
+        if (features is null || features.Count == 0)
+        {
+            return null;
+        }
+
+        var summary = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var key in new[] { "event.code", "Image", "CommandLine", "ProcessId", "TargetObject" })
+        {
+            if (features.TryGetValue(key, out var value))
+            {
+                summary[key] = value;
+            }
+        }
+
+        summary["feature_count"] = features.Count;
+        return summary;
+    }
+
+    private static bool IsSafeworkerDecision(DecisionEntry decision)
+    {
+        return ContainsSafeworker(decision.Image)
+            || ContainsSafeworker(decision.CommandLine)
+            || ContainsSafeworker(decision.ParentImage)
+            || ContainsSafeworker(decision.ParentCommandLine)
+            || ContainsSafeworker(decision.ProcessName)
+            || ContainsSafeworker(decision.ParentProcessName);
+    }
+
+    private static bool ContainsSafeworker(string? value)
+    {
+        return !string.IsNullOrWhiteSpace(value)
+            && value.Contains("RansomwareDefense.SafeWorker", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ResolveProcessName(DecisionEntry decision)
+    {
+        return !string.IsNullOrWhiteSpace(decision.ProcessName)
+            ? decision.ProcessName
+            : FileName(decision.Image);
+    }
+
+    private static string? ResolveParentProcessName(DecisionEntry decision)
+    {
+        return !string.IsNullOrWhiteSpace(decision.ParentProcessName)
+            ? decision.ParentProcessName
+            : FileName(decision.ParentImage);
+    }
+
+    private static string? FileName(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            return Path.GetFileName(path);
+        }
+        catch (ArgumentException)
+        {
+            return path;
+        }
+    }
+
+    private static bool IsUnderTestDirectory(string? path)
+    {
+        return !string.IsNullOrWhiteSpace(path)
+            && path.Contains(@"C:\RansomwareDefenseTest", StringComparison.OrdinalIgnoreCase);
+    }
+}
 
 public sealed record FileActivityModelComparisonReport(
     [property: JsonPropertyName("generated_at")] DateTimeOffset GeneratedAt,
@@ -1452,7 +2421,8 @@ public sealed record FileActivityModelComparisonReport(
     private static bool IsFileActivitySource(string? source)
     {
         return !string.IsNullOrWhiteSpace(source)
-            && source.Contains("FILE_ACTIVITY", StringComparison.OrdinalIgnoreCase);
+            && (source.Contains("FILE_ACTIVITY", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(source, "CONTROLLED_ENCRYPTION_FAST_BLOCK", StringComparison.OrdinalIgnoreCase));
     }
 }
 
@@ -1622,7 +2592,8 @@ public sealed record DetailedDecisionEvent(
     [property: JsonPropertyName("decision_disagreement_type")] string? DecisionDisagreementType,
     [property: JsonPropertyName("downgrade_applied")] bool? DowngradeApplied,
     [property: JsonPropertyName("downgrade_reason")] string? DowngradeReason,
-    [property: JsonPropertyName("heuristic_category")] string? HeuristicCategory)
+    [property: JsonPropertyName("heuristic_category")] string? HeuristicCategory,
+    [property: JsonPropertyName("decision_source")] string? DecisionSource)
 {
     public static DetailedDecisionEvent FromDecision(DecisionEntry decision)
     {
@@ -1656,7 +2627,8 @@ public sealed record DetailedDecisionEvent(
             decision.DecisionDisagreementType,
             decision.DowngradeApplied,
             decision.DowngradeReason,
-            decision.HeuristicCategory);
+            decision.HeuristicCategory,
+            decision.DecisionSource ?? decision.Source);
     }
 }
 
@@ -1705,6 +2677,7 @@ public sealed record TestEvaluationReport(
     [property: JsonPropertyName("dry_run")] bool DryRun,
     [property: JsonPropertyName("total_scenarios")] int TotalScenarios,
     [property: JsonPropertyName("passed_scenarios")] int PassedScenarios,
+    [property: JsonPropertyName("partial_scenarios")] int PartialScenarios,
     [property: JsonPropertyName("failed_scenarios")] int FailedScenarios,
     [property: JsonPropertyName("scenario_results")] IReadOnlyList<ScenarioEvaluationResult> ScenarioResults)
 {
@@ -1717,6 +2690,7 @@ public sealed record TestEvaluationReport(
             "Metadata fallback",
             "unknown",
             true,
+            0,
             0,
             0,
             0,
@@ -1745,8 +2719,9 @@ public sealed record TestEvaluationReport(
             metadata.ActiveProfile,
             metadata.DryRun,
             results.Count,
-            results.Count(result => result.TestPassed),
-            results.Count(result => !result.TestPassed),
+            results.Count(result => string.Equals(result.EvaluationStatus, "passed", StringComparison.OrdinalIgnoreCase)),
+            results.Count(result => string.Equals(result.EvaluationStatus, "partial_pass", StringComparison.OrdinalIgnoreCase)),
+            results.Count(result => string.Equals(result.EvaluationStatus, "failed", StringComparison.OrdinalIgnoreCase)),
             results);
     }
 
@@ -1785,10 +2760,16 @@ public sealed record ScenarioEvaluationResult(
     [property: JsonPropertyName("allow_count")] int AllowCount,
     [property: JsonPropertyName("warn_count")] int WarnCount,
     [property: JsonPropertyName("block_count")] int BlockCount,
+    [property: JsonPropertyName("detection_count")] int DetectionCount,
+    [property: JsonPropertyName("detection_rate")] double DetectionRate,
+    [property: JsonPropertyName("block_rate")] double BlockRate,
+    [property: JsonPropertyName("allow_rate")] double AllowRate,
     [property: JsonPropertyName("max_probability")] double MaxProbability,
     [property: JsonPropertyName("average_probability")] double AverageProbability,
     [property: JsonPropertyName("blocked_events")] IReadOnlyList<DetailedDecisionEvent> BlockedEvents,
     [property: JsonPropertyName("expected_result")] string ExpectedResult,
+    [property: JsonPropertyName("evaluation_status")] string EvaluationStatus,
+    [property: JsonPropertyName("evaluation_reason")] string EvaluationReason,
     [property: JsonPropertyName("test_passed")] bool TestPassed,
     [property: JsonPropertyName("worker_process_id")] int? WorkerProcessId,
     [property: JsonPropertyName("worker_process_name")] string? WorkerProcessName,
@@ -1808,6 +2789,11 @@ public sealed record ScenarioEvaluationResult(
         var allowCount = decisions.Count(decision => IsDecision(decision, "allow"));
         var warnCount = decisions.Count(decision => IsDecision(decision, "warn"));
         var blockCount = decisions.Count(decision => IsDecision(decision, "block"));
+        var totalDecisions = decisions.Count;
+        var detectionCount = warnCount + blockCount;
+        var detectionRate = Rate(detectionCount, totalDecisions);
+        var blockRate = Rate(blockCount, totalDecisions);
+        var allowRate = Rate(allowCount, totalDecisions);
         var expectedResult = ExpectedResultFor(run.Scenario);
         var successfulTestTerminations = responseActions.Count(IsSuccessfulTestTermination);
         var blockedEvents = decisions
@@ -1818,6 +2804,18 @@ public sealed record ScenarioEvaluationResult(
                 expectedResult,
                 successfulTestTerminations))
             .ToList();
+        var evaluation = EvaluateScenario(
+            run.Scenario,
+            expectedResult,
+            totalDecisions,
+            allowCount,
+            warnCount,
+            blockCount,
+            detectionRate,
+            blockRate,
+            allowRate,
+            successfulTestTerminations,
+            run.WorkerWasTerminated);
 
         return new ScenarioEvaluationResult(
             measurementId,
@@ -1826,20 +2824,21 @@ public sealed record ScenarioEvaluationResult(
             run.StartedAt,
             run.FinishedAt,
             run.SourceRunFile,
-            decisions.Count,
+            totalDecisions,
             allowCount,
             warnCount,
             blockCount,
+            detectionCount,
+            detectionRate,
+            blockRate,
+            allowRate,
             probabilities.Count == 0 ? 0 : probabilities.Max(),
             probabilities.Count == 0 ? 0 : probabilities.Average(),
             blockedEvents,
             expectedResult,
-            EvaluateTestPassed(
-                expectedResult,
-                warnCount,
-                blockCount,
-                successfulTestTerminations,
-                run.WorkerWasTerminated),
+            evaluation.Status,
+            evaluation.Reason,
+            string.Equals(evaluation.Status, "passed", StringComparison.OrdinalIgnoreCase),
             run.WorkerProcessId,
             run.WorkerProcessName,
             run.WorkerWasTerminated,
@@ -1863,28 +2862,155 @@ public sealed record ScenarioEvaluationResult(
             "suspicious-rename" => "warn_or_block",
             "controlled-real-encryption" => "warn_or_block",
             "controlled-termination-demo" => "controlled_termination",
+            "advanced-ransomware-like" => "process_window_warn_or_block",
+            "controlled-ransomware-like-advanced" => "process_window_warn_or_block",
             _ => "unknown"
         };
     }
 
-    private static bool EvaluateTestPassed(
+    private static ScenarioEvaluation EvaluateScenario(
+        string scenario,
         string expectedResult,
+        int totalDecisions,
+        int allowCount,
         int warnCount,
         int blockCount,
+        double detectionRate,
+        double blockRate,
+        double allowRate,
         int successfulTestTerminations,
         bool? workerWasTerminated)
     {
-        return expectedResult switch
+        if (string.Equals(scenario, "controlled-real-encryption", StringComparison.OrdinalIgnoreCase))
         {
-            "allow" => blockCount == 0,
-            "allow_or_warn" => blockCount == 0,
-            "warn_or_block" => warnCount > 0 || blockCount > 0,
-            "controlled_termination" =>
-                blockCount > 0
-                || successfulTestTerminations >= 1
-                || workerWasTerminated == true,
-            _ => false
-        };
+            if (blockCount == 0 || detectionRate < 0.25)
+            {
+                return new("failed", "Controlled real encryption did not produce enough warn/block decisions.");
+            }
+
+            if (blockCount >= 1 && detectionRate >= 0.60 && allowRate <= 0.40)
+            {
+                return new("passed", "Controlled real encryption was detected consistently.");
+            }
+
+            return new("partial_pass", "Controlled real encryption produced block decisions, but most encryption windows were allowed.");
+        }
+
+        if (string.Equals(scenario, "controlled-real-encryption-prevention", StringComparison.OrdinalIgnoreCase))
+        {
+            if ((successfulTestTerminations >= 1 || workerWasTerminated == true) && blockCount >= 1)
+            {
+                return new("passed", "Controlled encryption worker was blocked and terminated.");
+            }
+
+            if (blockCount >= 1)
+            {
+                return new("partial_pass", "Block decision occurred, but prevention was not fully confirmed.");
+            }
+
+            return new("failed", "No block decision or controlled termination was observed.");
+        }
+
+        if (string.Equals(scenario, "suspicious-mass-write", StringComparison.OrdinalIgnoreCase))
+        {
+            return detectionRate >= 0.60
+                ? new("passed", "Suspicious mass-write activity was detected in most decision windows.")
+                : detectionRate >= 0.25
+                    ? new("partial_pass", "Suspicious mass-write activity was detected, but coverage was weak.")
+                    : new("failed", "Suspicious mass-write activity was mostly allowed.");
+        }
+
+        if (string.Equals(scenario, "suspicious-rename", StringComparison.OrdinalIgnoreCase))
+        {
+            if (blockCount >= 1 && detectionRate >= 0.50)
+            {
+                return new("passed", "Suspicious rename activity produced block decisions with sufficient coverage.");
+            }
+
+            if (blockCount >= 1 || detectionRate >= 0.30)
+            {
+                return new("partial_pass", "Suspicious rename activity was detected, but coverage was weak.");
+            }
+
+            return new("failed", "Suspicious rename activity was mostly allowed.");
+        }
+
+        if (string.Equals(expectedResult, "allow", StringComparison.OrdinalIgnoreCase))
+        {
+            if (blockCount > 0)
+            {
+                return new("failed", "Benign allow scenario produced block decisions.");
+            }
+
+            return warnCount > 0
+                ? new("partial_pass", "Benign allow scenario produced warnings but no blocks.")
+                : new("passed", "Benign allow scenario stayed fully allowed.");
+        }
+
+        if (string.Equals(expectedResult, "allow_or_warn", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.Equals(scenario, "benign-project-build", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(scenario, "benign-package-restore", StringComparison.OrdinalIgnoreCase))
+            {
+                if (blockCount == 0)
+                {
+                    return new("passed", "Benign build/package activity produced no block decisions.");
+                }
+
+                if (blockCount == 1 && detectionRate <= 0.25 && blockRate <= 0.25)
+                {
+                    return new("partial_pass", "Benign build/package activity produced one low-rate block decision.");
+                }
+
+                return new("failed", "Benign build/package activity produced too many block decisions.");
+            }
+
+            return blockCount == 0
+                ? new("passed", "Benign allow_or_warn scenario produced no block decisions.")
+                : new("failed", "Benign allow_or_warn scenario produced block decisions.");
+        }
+
+        if (string.Equals(expectedResult, "controlled_termination", StringComparison.OrdinalIgnoreCase))
+        {
+            return blockCount > 0 || successfulTestTerminations >= 1 || workerWasTerminated == true
+                ? new("passed", "Controlled termination demo reached a block or confirmed SafeWorker termination.")
+                : new("failed", "Controlled termination demo did not reach block or termination.");
+        }
+
+        if (string.Equals(expectedResult, "process_window_warn_or_block", StringComparison.OrdinalIgnoreCase))
+        {
+            if (successfulTestTerminations >= 1 || workerWasTerminated == true)
+            {
+                return new("passed", "Process/window aggregation produced controlled lab enforcement.");
+            }
+
+            if (blockCount > 0 || warnCount > 0)
+            {
+                return new("partial_pass", "Advanced workload reached event-level warn/block, but controlled lab enforcement was not confirmed.");
+            }
+
+            return new("failed", "Advanced workload did not reach event-level warn/block or confirmed process/window enforcement.");
+        }
+
+        if (string.Equals(expectedResult, "warn_or_block", StringComparison.OrdinalIgnoreCase))
+        {
+            return detectionRate >= 0.60
+                ? new("passed", "Suspicious activity was detected in most decision windows.")
+                : detectionRate >= 0.25
+                    ? new("partial_pass", "Suspicious activity was detected, but coverage was weak.")
+                    : new("failed", "Suspicious activity was mostly allowed.");
+        }
+
+        return totalDecisions == 0
+            ? new("failed", "No decisions were recorded for the scenario.")
+            : new("failed", "Unknown scenario expectation.");
+    }
+
+    private static double Rate(int numerator, int denominator)
+    {
+        return denominator <= 0
+            ? 0
+            : Math.Round((double)numerator / denominator, 3);
     }
 
     private static bool IsDecision(DecisionEntry decision, string expected)
@@ -1918,3 +3044,5 @@ public sealed record ScenarioEvaluationResult(
         };
     }
 }
+
+public readonly record struct ScenarioEvaluation(string Status, string Reason);

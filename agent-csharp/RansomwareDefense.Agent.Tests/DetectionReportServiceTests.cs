@@ -299,6 +299,82 @@ public sealed class DetectionReportServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task BuildTestEvaluationReportAsync_MarksControlledRealEncryptionWeakCoveragePartial()
+    {
+        Directory.CreateDirectory(_tempDirectory);
+        var logPath = Path.Combine(_tempDirectory, "events.jsonl");
+        var lines = new List<string>
+        {
+            """{"timestamp":"2026-05-07T00:00:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"controlled-real-encryption","run_id":"run-encryption","target_directory":"C:\\RansomwareDefenseTest","started_at":"2026-05-07T00:00:00Z"}}"""
+        };
+        lines.AddRange(Enumerable.Range(0, 13).Select(index =>
+            $"{{\"timestamp\":\"2026-05-07T00:00:{(index + 1):00}Z\",\"eventType\":\"response_decision\",\"payload\":{{\"source\":\"FILE_ACTIVITY_HEURISTIC\",\"risk_score\":0.10,\"decision\":\"allow\"}}}}"));
+        lines.AddRange(Enumerable.Range(0, 5).Select(index =>
+            $"{{\"timestamp\":\"2026-05-07T00:00:{(index + 14):00}Z\",\"eventType\":\"response_decision\",\"payload\":{{\"source\":\"FILE_ACTIVITY_HEURISTIC\",\"risk_score\":0.95,\"decision\":\"block\"}}}}"));
+        lines.Add("""{"timestamp":"2026-05-07T00:00:20Z","eventType":"simulator_scenario_end","payload":{"scenario":"controlled-real-encryption","run_id":"run-encryption","finished_at":"2026-05-07T00:00:20Z","summary_path":"logs/simulator_runs/run-encryption.json"}}""");
+        await File.WriteAllLinesAsync(logPath, lines);
+
+        var report = await BuildEvaluationReportAsync(logPath);
+        var result = Assert.Single(report.ScenarioResults);
+
+        Assert.Equal("partial_pass", result.EvaluationStatus);
+        Assert.False(result.TestPassed);
+        Assert.Equal(18, result.TotalDecisions);
+        Assert.Equal(13, result.AllowCount);
+        Assert.Equal(5, result.BlockCount);
+        Assert.Equal(5, result.DetectionCount);
+        Assert.Equal(0.278, result.DetectionRate);
+        Assert.Equal(0.722, result.AllowRate);
+        Assert.Contains("most encryption windows were allowed", result.EvaluationReason);
+        Assert.Equal(0, report.PassedScenarios);
+        Assert.Equal(1, report.PartialScenarios);
+        Assert.Equal(0, report.FailedScenarios);
+    }
+
+    [Fact]
+    public async Task BuildTestEvaluationReportAsync_AppliesStrictScenarioEvaluationRules()
+    {
+        Directory.CreateDirectory(_tempDirectory);
+        var logPath = Path.Combine(_tempDirectory, "events.jsonl");
+        await File.WriteAllLinesAsync(logPath,
+        [
+            """{"timestamp":"2026-05-07T00:00:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"suspicious-mass-write","run_id":"mass","started_at":"2026-05-07T00:00:00Z"}}""",
+            """{"timestamp":"2026-05-07T00:00:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.7}}""",
+            """{"timestamp":"2026-05-07T00:00:02Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.7}}""",
+            """{"timestamp":"2026-05-07T00:00:03Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.7}}""",
+            """{"timestamp":"2026-05-07T00:00:04Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"allow","risk_score":0.1}}""",
+            """{"timestamp":"2026-05-07T00:00:05Z","eventType":"simulator_scenario_end","payload":{"scenario":"suspicious-mass-write","run_id":"mass","finished_at":"2026-05-07T00:00:05Z","summary_path":"logs/simulator_runs/mass.json"}}""",
+            """{"timestamp":"2026-05-07T00:01:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"suspicious-rename","run_id":"rename","started_at":"2026-05-07T00:01:00Z"}}""",
+            """{"timestamp":"2026-05-07T00:01:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"block","risk_score":0.9}}""",
+            """{"timestamp":"2026-05-07T00:01:02Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"allow","risk_score":0.1}}""",
+            """{"timestamp":"2026-05-07T00:01:03Z","eventType":"simulator_scenario_end","payload":{"scenario":"suspicious-rename","run_id":"rename","finished_at":"2026-05-07T00:01:03Z","summary_path":"logs/simulator_runs/rename.json"}}""",
+            """{"timestamp":"2026-05-07T00:02:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"benign-small","run_id":"benign-warn","started_at":"2026-05-07T00:02:00Z"}}""",
+            """{"timestamp":"2026-05-07T00:02:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.4}}""",
+            """{"timestamp":"2026-05-07T00:02:02Z","eventType":"simulator_scenario_end","payload":{"scenario":"benign-small","run_id":"benign-warn","finished_at":"2026-05-07T00:02:02Z","summary_path":"logs/simulator_runs/benign-warn.json"}}"""
+        ]);
+
+        var report = await BuildEvaluationReportAsync(logPath);
+
+        var mass = Assert.Single(report.ScenarioResults, result => result.RunId == "mass");
+        Assert.Equal("passed", mass.EvaluationStatus);
+        Assert.True(mass.TestPassed);
+        Assert.Equal(0.75, mass.DetectionRate);
+
+        var rename = Assert.Single(report.ScenarioResults, result => result.RunId == "rename");
+        Assert.Equal("passed", rename.EvaluationStatus);
+        Assert.True(rename.TestPassed);
+        Assert.Equal(0.5, rename.DetectionRate);
+
+        var benign = Assert.Single(report.ScenarioResults, result => result.RunId == "benign-warn");
+        Assert.Equal("partial_pass", benign.EvaluationStatus);
+        Assert.False(benign.TestPassed);
+
+        Assert.Equal(2, report.PassedScenarios);
+        Assert.Equal(1, report.PartialScenarios);
+        Assert.Equal(0, report.FailedScenarios);
+    }
+
+    [Fact]
     public async Task BuildTestEvaluationReportAsync_MarksControlledTerminationDemoPassed_WhenTerminationSucceeded()
     {
         Directory.CreateDirectory(_tempDirectory);
@@ -496,7 +572,7 @@ public sealed class DetectionReportServiceTests : IDisposable
         var responseActionsPath = Path.Combine(_tempDirectory, "response_actions.jsonl");
         await File.WriteAllLinesAsync(responseActionsPath,
         [
-            """{"timestamp":"2026-05-07T00:00:00Z","source":"REST_SYSMON","decision":"block","severity":"high","planned_action":"Would isolate or terminate suspicious process in non-DryRun mode","dryRun":false,"attempted_real_action":true,"real_action_result":"controlled_test_process_terminated","termination_allowed":true,"termination_reason":"Controlled SafeWorker test termination is allowed.","target_process_id":200,"target_process_name":"RansomwareDefense.SafeWorker","target_process_path":"C:\\repo\\simulator\\RansomwareDefense.SafeWorker\\bin\\Debug\\net8.0\\RansomwareDefense.SafeWorker.exe","reason":"block","image":"C:\\repo\\simulator\\RansomwareDefense.SafeWorker\\bin\\Debug\\net8.0\\RansomwareDefense.SafeWorker.exe","processId":200,"eventCode":11,"eventType":"File Create","risk_score":0.95,"ransomware_probability":0.9,"features":{}}""",
+            """{"timestamp":"2026-05-07T00:00:00Z","source":"REST_SYSMON","decision":"block","severity":"high","planned_action":"Would isolate or terminate suspicious process in non-DryRun mode","dryRun":false,"attempted_real_action":true,"real_action_result":"controlled_test_process_terminated","termination_allowed":true,"termination_reason":"Controlled encryption SafeWorker termination is allowed.","target_process_id":200,"target_process_name":"RansomwareDefense.SafeWorker","target_process_path":"C:\\repo\\simulator\\RansomwareDefense.SafeWorker\\bin\\Debug\\net8.0\\RansomwareDefense.SafeWorker.exe","reason":"block","image":"C:\\repo\\simulator\\RansomwareDefense.SafeWorker\\bin\\Debug\\net8.0\\RansomwareDefense.SafeWorker.exe","processId":200,"eventCode":11,"eventType":"File Create","risk_score":0.95,"ransomware_probability":0.9,"features":{}}""",
             """{"timestamp":"2026-05-07T00:00:01Z","source":"FILE_ACTIVITY_HEURISTIC","decision":"block","severity":"high","planned_action":"Would pause or block suspicious file activity in non-DryRun mode","dryRun":true,"attempted_real_action":false,"real_action_result":"not_attempted","termination_allowed":false,"termination_reason":"No valid target process id was provided.","target_process_id":null,"target_process_name":null,"target_process_path":null,"reason":"block","image":"file_activity_window","processId":null,"eventCode":null,"eventType":null,"risk_score":0.95,"ransomware_probability":null,"features":{"renamed_count":80}}"""
         ]);
 
@@ -523,10 +599,27 @@ public sealed class DetectionReportServiceTests : IDisposable
         Assert.Equal(1, report.RealActions);
         Assert.Equal(1, report.AttemptedRealActions);
         Assert.Equal(1, report.SuccessfulTestTerminations);
+        Assert.Equal(1, report.SuccessfulControlledEncryptionTerminations);
         Assert.Equal(1, report.DeniedTerminations);
         Assert.Equal(2, report.LatestActions.Count);
         Assert.Contains(report.ActionsBySource, source => source.Source == "REST_SYSMON" && source.ActionCount == 1);
         Assert.Contains(report.ActionsBySource, source => source.Source == "FILE_ACTIVITY_HEURISTIC" && source.ActionCount == 1);
+    }
+
+    private async Task<TestEvaluationReport> BuildEvaluationReportAsync(string logPath)
+    {
+        var service = new DetectionReportService(
+            Options.Create(new AgentOptions
+            {
+                JsonLogPath = logPath,
+                DetectionReportPath = Path.Combine(_tempDirectory, "detection_report.json"),
+                TestEvaluationReportPath = Path.Combine(_tempDirectory, "test_evaluation_report.json"),
+                AlertsLogPath = Path.Combine(_tempDirectory, "alerts.jsonl"),
+                ResponseActionsLogPath = Path.Combine(_tempDirectory, "response_actions.jsonl")
+            }),
+            NullLogger<DetectionReportService>.Instance);
+
+        return await service.BuildTestEvaluationReportAsync();
     }
 
     public void Dispose()

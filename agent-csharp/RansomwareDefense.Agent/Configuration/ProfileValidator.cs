@@ -10,7 +10,9 @@ public sealed class ProfileValidator
         "Research",
         "QuietMonitoring",
         "ControlledTerminationDemo",
-        "ControlledEncryptionDemo"
+        "ControlledEncryptionDemo",
+        "IsolatedLabEnforced",
+        "IsolatedLabObserveOnly"
     };
 
     public ProfileValidationResult Validate(AgentOptions options)
@@ -36,7 +38,16 @@ public sealed class ProfileValidator
             requestedProfile,
             "ControlledEncryptionDemo",
             StringComparison.OrdinalIgnoreCase);
+        var isIsolatedLabEnforced = string.Equals(
+            requestedProfile,
+            "IsolatedLabEnforced",
+            StringComparison.OrdinalIgnoreCase);
+        var isIsolatedLabObserveOnly = string.Equals(
+            requestedProfile,
+            "IsolatedLabObserveOnly",
+            StringComparison.OrdinalIgnoreCase);
         var isControlledSafeWorkerDemo = isControlledTerminationDemo || isControlledEncryptionDemo;
+        var isIsolatedLabProfile = isIsolatedLabEnforced || isIsolatedLabObserveOnly;
 
         if (isControlledSafeWorkerDemo)
         {
@@ -55,6 +66,15 @@ public sealed class ProfileValidator
             {
                 options.Response.AllowedTestProcessNames.Add("RansomwareDefense.SafeWorker");
             }
+
+            if (!string.Equals(
+                    options.Response.AllowedTerminationProcessName,
+                    "RansomwareDefense.SafeWorker",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                warnings.Add($"{requestedProfile} allowed termination process name was reset to SafeWorker.");
+                options.Response.AllowedTerminationProcessName = "RansomwareDefense.SafeWorker";
+            }
         }
 
         if (options.Response.AllowProcessTermination && (options.DryRun || options.Response.DryRun))
@@ -71,7 +91,27 @@ public sealed class ProfileValidator
             }
         }
 
-        if (!isControlledSafeWorkerDemo)
+        if (isIsolatedLabProfile)
+        {
+            warnings.Add($"{requestedProfile} is a lab-only full-machine monitoring profile. Do not use it on production systems.");
+            if (!string.Equals(options.MonitoringScope.Mode, "FullMachineLab", StringComparison.OrdinalIgnoreCase))
+            {
+                warnings.Add($"{requestedProfile} requires MonitoringScope.Mode=FullMachineLab.");
+            }
+
+            if (!options.MonitoringScope.LabOnly)
+            {
+                warnings.Add($"{requestedProfile} requires MonitoringScope.LabOnly=true.");
+            }
+
+            if (options.Response.AllowProcessTermination)
+            {
+                warnings.Add($"{requestedProfile} does not use general process termination; resetting AllowProcessTermination=false.");
+                options.Response.AllowProcessTermination = false;
+            }
+        }
+
+        if (!isControlledSafeWorkerDemo && !isIsolatedLabEnforced)
         {
             options.DryRun = true;
             options.Response.DryRun = true;
@@ -80,6 +120,12 @@ public sealed class ProfileValidator
         else if (!options.Response.AllowControlledTestTermination)
         {
             warnings.Add($"{requestedProfile} selected, but AllowControlledTestTermination is false.");
+        }
+
+        if (isIsolatedLabObserveOnly)
+        {
+            options.Response.EnableResponseEngine = false;
+            options.SilradModel.Aggregation.EnforcementEnabled = false;
         }
 
         return new ProfileValidationResult(options.Profile, warnings);

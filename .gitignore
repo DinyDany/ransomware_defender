@@ -6,8 +6,13 @@ artifacts/
 **/artifacts/
 .vs/
 .vscode/
+*.user
 __pycache__/
 *.pyc
 .venv/
 ml-python/models/
 ml-python/data/
+docs/current_project_state_for_chatgpt.md
+docs/current_software_state_for_chatgpt.md
+docs/HOLDOUT_COLLECTION_FIX_SUMMARY.md
+docs/holdout_collection_troubleshooting.md

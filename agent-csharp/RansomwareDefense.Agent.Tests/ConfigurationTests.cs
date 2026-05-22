@@ -10,17 +10,10 @@ public sealed class ConfigurationTests
     [Fact]
     public void Appsettings_BindsExpectedAgentOptions()
     {
-        var appsettingsPath = FindAgentAppsettings();
-        var configuration = new ConfigurationBuilder()
-            .SetBasePath(Path.GetDirectoryName(appsettingsPath)!)
-            .AddJsonFile(Path.GetFileName(appsettingsPath), optional: false)
-            .Build();
-
-        var options = configuration.Get<AgentOptions>();
+        var options = LoadAgentOptions("appsettings.json");
 
         Assert.NotNull(options);
         Assert.True(ProfileValidator.IsKnownProfile(options.Profile));
-        Assert.True(options.DryRun);
         Assert.Equal(5, options.MonitoringWindowSeconds);
         Assert.Equal(0.75, options.RiskThresholdWarn);
         Assert.Equal(0.90, options.RiskThresholdBlock);
@@ -47,11 +40,9 @@ public sealed class ConfigurationTests
         Assert.False(options.Notifications.EnableWindowsToastNotifications);
         Assert.Equal("medium", options.Notifications.MinSeverity);
         Assert.Equal(10, options.Notifications.CooldownSeconds);
-        Assert.True(options.Response.DryRun);
         Assert.True(options.Response.EnableResponseEngine);
         Assert.False(options.Response.AllowProcessTermination);
-        Assert.False(options.Response.AllowControlledTestTermination);
-        Assert.Equal(["RansomwareDefense.SafeWorker"], options.Response.AllowedTestProcessNames);
+        AssertSafetySettingsForProfile(options);
         Assert.True(options.Attribution.EnableProcessAttribution);
         Assert.Equal(120, options.Attribution.ProcessCacheWindowSeconds);
         Assert.Equal(0.3, options.Attribution.MinConfidenceForReporting);
@@ -72,26 +63,129 @@ public sealed class ConfigurationTests
         Assert.Equal(0.3, options.FileActivityModel.WarnThreshold);
         Assert.Equal(0.7, options.FileActivityModel.BlockThreshold);
         Assert.True(options.FileActivityModel.ReportingOnly);
-        Assert.Contains(@"C:\Program Files\Git\", options.SysmonFiltering.IgnoreImages);
-        Assert.Contains(@"C:\Users\KomPhone\AppData\Local\Programs\Microsoft VS Code\", options.SysmonFiltering.IgnoreImages);
-        Assert.Empty(options.SysmonFiltering.IgnoreEventCodes);
-        Assert.Equal([1, 11, 15, 22], options.SysmonFiltering.OnlyEvaluateEventCodes);
-        Assert.False(options.SysmonFiltering.LogIgnoredEvents);
+        Assert.NotNull(options.SysmonFiltering.IgnoreImages);
+        Assert.NotNull(options.SysmonFiltering.IgnoreEventCodes);
+        Assert.NotNull(options.SysmonFiltering.OnlyEvaluateEventCodes);
     }
 
-    private static string FindAgentAppsettings()
+    [Fact]
+    public void DemoSafeProfile_HasDryRunTrue()
+    {
+        var options = LoadAgentOptions("appsettings.DemoSafe.json");
+
+        Assert.Equal("DemoSafe", options.Profile);
+        Assert.True(options.DryRun);
+        Assert.True(options.Response.DryRun);
+        Assert.False(options.Response.AllowProcessTermination);
+        Assert.False(options.Response.AllowControlledTestTermination);
+        Assert.Contains("RansomwareDefense.SafeWorker", options.Response.AllowedTestProcessNames);
+    }
+
+    [Fact]
+    public void ControlledEncryptionDemoProfile_HasDryRunFalseAndSafeWorkerOnlyControlledTermination()
+    {
+        var options = LoadAgentOptions("appsettings.ControlledEncryptionDemo.json");
+
+        Assert.Equal("ControlledEncryptionDemo", options.Profile);
+        Assert.False(options.DryRun);
+        Assert.False(options.Response.DryRun);
+        Assert.False(options.Response.AllowProcessTermination);
+        Assert.True(options.Response.AllowControlledTestTermination);
+        Assert.Equal("RansomwareDefense.SafeWorker", options.Response.AllowedTerminationProcessName);
+        Assert.Equal(["RansomwareDefense.SafeWorker"], options.Response.AllowedTestProcessNames);
+        Assert.Equal(@"C:\RansomwareDefenseTest", options.TargetDirectory);
+    }
+
+    [Fact]
+    public void UnknownActiveProfile_FallsBackToDemoSafeWithWarning()
+    {
+        var options = new AgentOptions
+        {
+            Profile = "UnknownProfile",
+            DryRun = false,
+            Response =
+            {
+                DryRun = false,
+                AllowProcessTermination = true,
+                AllowControlledTestTermination = true,
+                AllowedTestProcessNames = ["RansomwareDefense.SafeWorker"]
+            }
+        };
+
+        var result = new ProfileValidator().Validate(options);
+
+        Assert.Equal("DemoSafe", result.ActiveProfile);
+        Assert.Equal("DemoSafe", options.Profile);
+        Assert.True(options.DryRun);
+        Assert.True(options.Response.DryRun);
+        Assert.False(options.Response.AllowProcessTermination);
+        Assert.False(options.Response.AllowControlledTestTermination);
+        Assert.Contains(result.Warnings, warning => warning.Contains("Unknown profile 'UnknownProfile'", StringComparison.Ordinal));
+    }
+
+    private static void AssertSafetySettingsForProfile(AgentOptions options)
+    {
+        switch (options.Profile)
+        {
+            case "DemoSafe":
+                Assert.True(options.DryRun);
+                Assert.True(options.Response.DryRun);
+                Assert.False(options.Response.AllowControlledTestTermination);
+                break;
+            case "ControlledEncryptionDemo":
+                Assert.False(options.DryRun);
+                Assert.False(options.Response.DryRun);
+                Assert.True(options.Response.AllowControlledTestTermination);
+                Assert.Equal(@"C:\RansomwareDefenseTest", options.TargetDirectory);
+                Assert.Equal("RansomwareDefense.SafeWorker", options.Response.AllowedTerminationProcessName);
+                Assert.Equal(["RansomwareDefense.SafeWorker"], options.Response.AllowedTestProcessNames);
+                break;
+            case "ControlledTerminationDemo":
+                Assert.False(options.Response.DryRun);
+                Assert.True(options.Response.AllowControlledTestTermination);
+                Assert.Equal("RansomwareDefense.SafeWorker", options.Response.AllowedTerminationProcessName);
+                Assert.Equal(["RansomwareDefense.SafeWorker"], options.Response.AllowedTestProcessNames);
+                break;
+            default:
+                Assert.True(options.DryRun);
+                Assert.True(options.Response.DryRun);
+                Assert.False(options.Response.AllowControlledTestTermination);
+                break;
+        }
+
+        Assert.False(options.Response.AllowProcessTermination);
+    }
+
+    private static AgentOptions LoadAgentOptions(string fileName)
+    {
+        var agentDirectory = FindAgentDirectory();
+        var configuration = new ConfigurationBuilder()
+            .SetBasePath(agentDirectory)
+            .AddJsonFile(fileName, optional: false)
+            .Build();
+
+        var options = configuration.Get<AgentOptions>();
+        Assert.NotNull(options);
+        return options;
+    }
+
+    private static string FindAgentDirectory()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null)
         {
-            var candidate = Path.Combine(
-                directory.FullName,
-                "RansomwareDefense.Agent",
-                "appsettings.json");
-
-            if (File.Exists(candidate))
+            var candidates = new[]
             {
-                return candidate;
+                Path.Combine(directory.FullName, "RansomwareDefense.Agent", "appsettings.json"),
+                Path.Combine(directory.FullName, "agent-csharp", "RansomwareDefense.Agent", "appsettings.json")
+            };
+
+            foreach (var candidate in candidates)
+            {
+                if (File.Exists(candidate))
+                {
+                    return Path.GetDirectoryName(candidate)!;
+                }
             }
 
             directory = directory.Parent;

@@ -49,6 +49,9 @@ public sealed class HealthCheckService(
             profileValidation.ActiveProfile,
             "ControlledTerminationDemo",
             StringComparison.OrdinalIgnoreCase);
+        var isIsolatedLabProfile =
+            string.Equals(profileValidation.ActiveProfile, "IsolatedLabEnforced", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(profileValidation.ActiveProfile, "IsolatedLabObserveOnly", StringComparison.OrdinalIgnoreCase);
         var pythonHealth = string.Equals(_options.Model.Mode, "REST", StringComparison.OrdinalIgnoreCase)
             ? await probe.CheckPythonApiAsync(_options.Model.RestEndpoint, cancellationToken)
             : new PythonApiHealthResult(true, "not_required");
@@ -87,10 +90,21 @@ public sealed class HealthCheckService(
             unhealthy = true;
         }
 
-        if ((!_options.DryRun || !_options.Response.DryRun) && !isControlledTerminationDemo)
+        if ((!_options.DryRun || !_options.Response.DryRun) && !isControlledTerminationDemo && !isIsolatedLabProfile)
         {
             warnings.Add("DryRun is disabled; this prototype is expected to run in DryRun mode.");
             unhealthy = true;
+        }
+
+        if (isIsolatedLabProfile)
+        {
+            warnings.Add("Isolated lab profile is active. Use only on a network-isolated lab machine.");
+            if (!string.Equals(_options.MonitoringScope.Mode, "FullMachineLab", StringComparison.OrdinalIgnoreCase)
+                || !_options.MonitoringScope.LabOnly)
+            {
+                warnings.Add("Isolated lab profile requires MonitoringScope.Mode=FullMachineLab and LabOnly=true.");
+                unhealthy = true;
+            }
         }
 
         if (isControlledTerminationDemo)

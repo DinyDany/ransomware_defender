@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using RansomwareDefense.Agent;
 
 var host = Host.CreateDefaultBuilder(args)
@@ -15,6 +16,16 @@ var host = Host.CreateDefaultBuilder(args)
             Path.Combine(AppContext.BaseDirectory, $"appsettings.{profile}.json"),
             optional: true,
             reloadOnChange: true);
+    })
+    .ConfigureLogging(logging =>
+    {
+        logging.ClearProviders();
+        logging.AddSimpleConsole(options =>
+        {
+            options.SingleLine = true;
+            options.TimestampFormat = "HH:mm:ss ";
+        });
+        logging.AddDebug();
     })
     .ConfigureServices((context, services) =>
     {

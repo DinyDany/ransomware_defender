@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -10,8 +11,10 @@ public sealed class SafeSimulatorRunner
     public const string DefaultTargetDirectory = @"C:\RansomwareDefenseTest";
     public const string SafetyMarkerFileName = ".ransomware_defense_test_marker";
     public const string EncryptedExtension = ".enc.test";
+    public const string AdvancedEncryptedExtension = ".lockedtest";
     public const int ControlledEncryptionFileCount = 100;
     private const int ControlledEncryptionMaxFileCount = 100;
+    private const int AdvancedSimulationMaxFileCount = 500;
     private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true
@@ -26,13 +29,23 @@ public sealed class SafeSimulatorRunner
     private readonly string _controlledWorkerStatePath;
     private readonly string _controlledEncryptionWorkerStatePath;
     private readonly string _encryptionMetadataDirectory;
+    private readonly string _advancedSimulationMetadataDirectory;
+    private readonly string _advancedSimulationReportPath;
     private readonly string _restoreReportPath;
+    private readonly int _controlledEncryptionFileCount;
+    private readonly int _advancedSimulationFileCount;
+    private readonly TimeSpan _controlledEncryptionWorkerDelay;
+    private readonly TimeSpan _advancedSimulationWorkerDelay;
     private readonly TimeSpan _operationDelay;
 
     public SafeSimulatorRunner(
         string targetDirectory = DefaultTargetDirectory,
         string summaryDirectory = @"logs\simulator_runs",
         string eventsLogPath = @"logs\events.jsonl",
+        int controlledEncryptionFileCount = ControlledEncryptionFileCount,
+        int advancedSimulationFileCount = ControlledEncryptionFileCount,
+        TimeSpan? controlledEncryptionWorkerDelay = null,
+        TimeSpan? advancedSimulationWorkerDelay = null,
         TimeSpan? operationDelay = null)
     {
         _targetDirectory = ValidateTargetDirectory(targetDirectory);
@@ -53,9 +66,25 @@ public sealed class SafeSimulatorRunner
         _encryptionMetadataDirectory = Path.Combine(
             Path.GetDirectoryName(Path.GetFullPath(eventsLogPath)) ?? "logs",
             "encryption_test");
+        _advancedSimulationMetadataDirectory = Path.Combine(
+            Path.GetDirectoryName(Path.GetFullPath(eventsLogPath)) ?? "logs",
+            "advanced_ransomware_like");
+        _advancedSimulationReportPath = Path.Combine(
+            Path.GetDirectoryName(Path.GetFullPath(eventsLogPath)) ?? "logs",
+            "advanced_ransomware_like_report.json");
         _restoreReportPath = Path.Combine(
             Path.GetDirectoryName(Path.GetFullPath(eventsLogPath)) ?? "logs",
             "controlled_encryption_restore_report.json");
+        _controlledEncryptionFileCount = Math.Clamp(
+            controlledEncryptionFileCount,
+            1,
+            ControlledEncryptionMaxFileCount);
+        _advancedSimulationFileCount = Math.Clamp(
+            advancedSimulationFileCount,
+            1,
+            AdvancedSimulationMaxFileCount);
+        _controlledEncryptionWorkerDelay = controlledEncryptionWorkerDelay ?? TimeSpan.FromMilliseconds(50);
+        _advancedSimulationWorkerDelay = advancedSimulationWorkerDelay ?? TimeSpan.FromMilliseconds(20);
         _operationDelay = operationDelay ?? TimeSpan.FromMilliseconds(50);
     }
 
@@ -143,7 +172,9 @@ public sealed class SafeSimulatorRunner
         var plan = ScenarioPlan.FromName(scenario);
         PrintSafetyNotice(plan);
 
-        if (string.Equals(plan.Name, "controlled-real-encryption", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(plan.Name, "controlled-real-encryption", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(plan.Name, "controlled-ransomware-like-advanced", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(plan.Name, "advanced-ransomware-like", StringComparison.OrdinalIgnoreCase))
         {
             VerifyControlledEncryptionSafety();
         }
@@ -183,6 +214,7 @@ public sealed class SafeSimulatorRunner
             plan,
             CreateRunDirectory(runId),
             _operationDelay,
+            measurementContext,
             cancellationToken);
 
         Directory.CreateDirectory(context.RunDirectory);
@@ -224,7 +256,9 @@ public sealed class SafeSimulatorRunner
             RestoreAvailable = encryptionResult?.RestoreAvailable,
             KeyMetadataPath = encryptionResult?.KeyMetadataPath,
             EncryptedExtension = encryptionResult?.EncryptedExtension,
-            SafetyNotice = encryptionResult?.SafetyNotice
+            SafetyNotice = encryptionResult?.SafetyNotice,
+            AdvancedSimulationReportPath = context.AdvancedSimulationReport?.ReportPath,
+            AdvancedRestoreSuccessful = context.AdvancedSimulationReport?.RestoreSuccessful
         };
 
         var summaryPath = await WriteSummaryAsync(summary, cancellationToken);
@@ -305,6 +339,10 @@ public sealed class SafeSimulatorRunner
                 return null;
             case "controlled-real-encryption":
                 return await RunControlledRealEncryptionAsync(context);
+            case "controlled-ransomware-like-advanced":
+            case "advanced-ransomware-like":
+                await RunAdvancedRansomwareLikeAsync(context);
+                return null;
             case "controlled-termination-demo":
                 return await RunControlledTerminationDemoAsync(context);
             default:
@@ -572,11 +610,6 @@ public sealed class SafeSimulatorRunner
     private async Task<WorkerRunResult> RunControlledRealEncryptionAsync(ScenarioContext context)
     {
         VerifyControlledEncryptionSafety();
-        if (ControlledEncryptionFileCount > ControlledEncryptionMaxFileCount)
-        {
-            throw new InvalidOperationException("Controlled encryption file count exceeds the configured maximum.");
-        }
-
         Directory.CreateDirectory(_encryptionMetadataDirectory);
         var workerPath = FindSafeWorkerExecutable();
         var metadataPath = Path.GetFullPath(Path.Combine(
@@ -597,15 +630,22 @@ public sealed class SafeSimulatorRunner
         process.StartInfo.ArgumentList.Add("--metadata-directory");
         process.StartInfo.ArgumentList.Add(_encryptionMetadataDirectory);
         process.StartInfo.ArgumentList.Add("--delay-ms");
-        process.StartInfo.ArgumentList.Add("50");
+        process.StartInfo.ArgumentList.Add(Math.Clamp(
+            (int)Math.Round(_controlledEncryptionWorkerDelay.TotalMilliseconds),
+            0,
+            5000).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        process.StartInfo.ArgumentList.Add("--file-count");
+        process.StartInfo.ArgumentList.Add(_controlledEncryptionFileCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
         process.Start();
         Console.WriteLine($"Started controlled encryption SafeWorker processId={process.Id}");
         await WriteControlledEncryptionWorkerStateAsync(
             process.Id,
             context.RunId,
+            context.MeasurementContext?.MeasurementId,
             workerPath,
             startedAt,
+            "controlled-real-encryption",
             context.CancellationToken);
         _ = Task.Run(async () =>
         {
@@ -727,6 +767,211 @@ public sealed class SafeSimulatorRunner
             process.ExitCode,
             process.ExitCode != 0,
             _controlledWorkerStatePath);
+    }
+
+    private async Task RunAdvancedRansomwareLikeAsync(ScenarioContext context)
+    {
+        VerifyControlledEncryptionSafety();
+        Directory.CreateDirectory(_advancedSimulationMetadataDirectory);
+        var startedAt = DateTimeOffset.UtcNow;
+        var stopwatch = Stopwatch.StartNew();
+        var reportPath = Path.GetFullPath(_advancedSimulationReportPath);
+        var metadataPath = Path.GetFullPath(Path.Combine(
+            _advancedSimulationMetadataDirectory,
+            $"{context.RunId}_restore_metadata.json"));
+        var subdirectories = new[] { "Documents", "Pictures", "Projects", "Finance" };
+        var ransomNotePath = Path.Combine(context.RunDirectory, "README_RECOVERY_TEST.txt");
+        var workerPath = FindSafeWorkerExecutable();
+        using var process = new Process();
+        process.StartInfo = new ProcessStartInfo
+        {
+            FileName = workerPath,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        process.StartInfo.ArgumentList.Add("advanced-ransomware-like-worker");
+        process.StartInfo.ArgumentList.Add("--run-directory");
+        process.StartInfo.ArgumentList.Add(context.RunDirectory);
+        process.StartInfo.ArgumentList.Add("--metadata-directory");
+        process.StartInfo.ArgumentList.Add(_advancedSimulationMetadataDirectory);
+        process.StartInfo.ArgumentList.Add("--delay-ms");
+        process.StartInfo.ArgumentList.Add(Math.Clamp(
+            (int)Math.Round(_advancedSimulationWorkerDelay.TotalMilliseconds),
+            0,
+            5000).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        process.StartInfo.ArgumentList.Add("--file-count");
+        process.StartInfo.ArgumentList.Add(_advancedSimulationFileCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+        process.Start();
+        Console.WriteLine($"Started advanced ransomware-like SafeWorker processId={process.Id}");
+        await WriteControlledEncryptionWorkerStateAsync(
+            process.Id,
+            context.RunId,
+            context.MeasurementContext?.MeasurementId,
+            workerPath,
+            startedAt,
+            "advanced-ransomware-like",
+            context.CancellationToken);
+        _ = Task.Run(async () =>
+        {
+            while (!process.StandardOutput.EndOfStream)
+            {
+                var line = await process.StandardOutput.ReadLineAsync(context.CancellationToken);
+                if (!string.IsNullOrWhiteSpace(line))
+                {
+                    Console.WriteLine($"[SafeWorker] {line}");
+                }
+            }
+        }, context.CancellationToken);
+        _ = Task.Run(async () =>
+        {
+            while (!process.StandardError.EndOfStream)
+            {
+                var line = await process.StandardError.ReadLineAsync(context.CancellationToken);
+                if (!string.IsNullOrWhiteSpace(line))
+                {
+                    Console.Error.WriteLine($"[SafeWorker] {line}");
+                }
+            }
+        }, context.CancellationToken);
+
+        try
+        {
+            await process.WaitForExitAsync(context.CancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: false);
+            }
+
+            throw;
+        }
+
+        var metadata = ReadAdvancedRestoreMetadata(metadataPath);
+        var files = metadata?.EncryptedFiles.ToArray() ?? [];
+        context.FilesCreated = files.Length * 2;
+        context.FilesModified = files.Length;
+        context.FilesRenamed = files.Length;
+
+        var (restored, failed, deleted) = await RestoreAdvancedEncryptedFilesAsync(files, context.CancellationToken);
+        context.FilesDeleted += deleted;
+
+        var ransomNoteCreated = File.Exists(ransomNotePath);
+        if (ransomNoteCreated)
+        {
+            File.Delete(ransomNotePath);
+            context.FilesDeleted++;
+        }
+
+        var finishedAt = DateTimeOffset.UtcNow;
+        stopwatch.Stop();
+        var restoredFiles = files.Select(file => file with { RestoredAt = finishedAt }).ToArray();
+        if (metadata is not null)
+        {
+            await WriteAdvancedRestoreMetadataAsync(
+                metadataPath,
+                metadata with { EncryptedFiles = restoredFiles },
+                context.CancellationToken);
+        }
+
+        var report = new AdvancedRansomwareLikeReport(
+            context.MeasurementContext?.MeasurementId,
+            context.RunId,
+            context.Plan.Name,
+            _targetDirectory,
+            true,
+            _advancedSimulationFileCount,
+            context.FilesCreated,
+            files.Length,
+            files.Length,
+            context.FilesDeleted,
+            restored,
+            ransomNoteCreated,
+            subdirectories,
+            startedAt,
+            finishedAt,
+            stopwatch.ElapsedMilliseconds,
+            metadataPath,
+            failed == 0 && restored == files.Length,
+            (failed == 0 && restored == files.Length) ? "passed" : "failed",
+            Math.Clamp((int)Math.Round(_advancedSimulationWorkerDelay.TotalMilliseconds), 0, 5000),
+            reportPath,
+            false,
+            files.Length > 0,
+            false,
+            false,
+            "not_attempted",
+            null,
+            "PENDING_AGGREGATE_EVALUATION",
+            null,
+            null,
+            null,
+            null,
+            null);
+        await WriteJsonAsync(reportPath, report, context.CancellationToken);
+        context.AdvancedSimulationReport = report;
+    }
+
+    private async Task<(int Restored, int Failed, int Deleted)> RestoreAdvancedEncryptedFilesAsync(
+        IReadOnlyCollection<AdvancedEncryptedFileMetadata> files,
+        CancellationToken cancellationToken)
+    {
+        var restored = 0;
+        var failed = 0;
+        var deleted = 0;
+        foreach (var file in files)
+        {
+            try
+            {
+                EnsurePathInsideTarget(file.OriginalPath);
+                EnsurePathInsideTarget(file.EncryptedPath);
+                EnsurePathInsideTarget(file.BackupPath);
+                if (!File.Exists(file.BackupPath))
+                {
+                    failed++;
+                    continue;
+                }
+
+                var plainBytes = await File.ReadAllBytesAsync(file.BackupPath, cancellationToken);
+                await File.WriteAllBytesAsync(file.OriginalPath, plainBytes, cancellationToken);
+                if (File.Exists(file.EncryptedPath))
+                {
+                    File.Delete(file.EncryptedPath);
+                    deleted++;
+                }
+
+                restored++;
+                await Task.Delay(_advancedSimulationWorkerDelay, cancellationToken);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                failed++;
+            }
+        }
+
+        return (restored, failed, deleted);
+    }
+
+    private static AdvancedRansomwareLikeRestoreMetadata? ReadAdvancedRestoreMetadata(string metadataPath)
+    {
+        if (!File.Exists(metadataPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<AdvancedRansomwareLikeRestoreMetadata>(
+                File.ReadAllText(metadataPath),
+                SerializerOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private async Task<List<string>> CreateTextFilesAsync(
@@ -991,6 +1236,14 @@ public sealed class SafeSimulatorRunner
         await File.WriteAllTextAsync(fullPath, json + Environment.NewLine, cancellationToken);
     }
 
+    private static async Task WriteAdvancedRestoreMetadataAsync(
+        string path,
+        AdvancedRansomwareLikeRestoreMetadata metadata,
+        CancellationToken cancellationToken)
+    {
+        await WriteJsonAsync(path, metadata, cancellationToken);
+    }
+
     private static int CountEncryptedFiles(string metadataPath)
     {
         if (!File.Exists(metadataPath))
@@ -1041,8 +1294,10 @@ public sealed class SafeSimulatorRunner
     private async Task WriteControlledEncryptionWorkerStateAsync(
         int processId,
         string runId,
+        string? measurementId,
         string workerPath,
         DateTimeOffset startedAt,
+        string scenario,
         CancellationToken cancellationToken)
     {
         var statePath = Path.GetFullPath(_controlledEncryptionWorkerStatePath);
@@ -1054,8 +1309,9 @@ public sealed class SafeSimulatorRunner
 
         var state = new
         {
-            scenario = "controlled-real-encryption",
+            scenario,
             run_id = runId,
+            measurement_id = measurementId,
             worker_process_id = processId,
             worker_process_name = "RansomwareDefense.SafeWorker",
             worker_executable_path = workerPath,
@@ -1166,7 +1422,9 @@ public sealed class SafeSimulatorRunner
             return "suspicious";
         }
 
-        if (string.Equals(scenario, "controlled-real-encryption", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(scenario, "controlled-real-encryption", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scenario, "controlled-ransomware-like-advanced", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(scenario, "advanced-ransomware-like", StringComparison.OrdinalIgnoreCase))
         {
             return "suspicious";
         }
@@ -1202,6 +1460,8 @@ public sealed class SafeSimulatorRunner
             "suspicious-mass-write" => "warn_or_block",
             "suspicious-rename" => "warn_or_block",
             "controlled-real-encryption" => "warn_or_block",
+            "controlled-ransomware-like-advanced" => "warn_or_block",
+            "advanced-ransomware-like" => "warn_or_block",
             "controlled-termination-demo" => "controlled_termination",
             _ => "unknown"
         };
@@ -1226,7 +1486,42 @@ public sealed class SafeSimulatorRunner
             payload
         };
         var line = JsonSerializer.Serialize(entry, EventSerializerOptions) + Environment.NewLine;
-        await File.AppendAllTextAsync(eventsPath, line, cancellationToken);
+        await AppendEventLineWithRetryAsync(eventsPath, line, cancellationToken);
+    }
+
+    private static async Task AppendEventLineWithRetryAsync(
+        string path,
+        string line,
+        CancellationToken cancellationToken)
+    {
+        var retryDelays = new[]
+        {
+            TimeSpan.FromMilliseconds(50),
+            TimeSpan.FromMilliseconds(100),
+            TimeSpan.FromMilliseconds(200)
+        };
+
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await using var stream = new FileStream(
+                    path,
+                    FileMode.Append,
+                    FileAccess.Write,
+                    FileShare.ReadWrite,
+                    bufferSize: 4096,
+                    useAsync: true);
+                await using var writer = new StreamWriter(stream, Encoding.UTF8);
+                await writer.WriteAsync(line);
+                await writer.FlushAsync(cancellationToken);
+                return;
+            }
+            catch (IOException) when (attempt < retryDelays.Length)
+            {
+                await Task.Delay(retryDelays[attempt], cancellationToken);
+            }
+        }
     }
 
     private static async Task DelayAsync(ScenarioContext context)
@@ -1251,7 +1546,9 @@ public sealed class SafeSimulatorRunner
         Console.WriteLine($"Target directory: {_targetDirectory}");
         Console.WriteLine($"Planned file count: {plan.PlannedFileCount}");
         Console.WriteLine("Safety notice: only test files inside the configured test directory are modified.");
-        if (string.Equals(plan.Name, "controlled-real-encryption", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(plan.Name, "controlled-real-encryption", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(plan.Name, "controlled-ransomware-like-advanced", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(plan.Name, "advanced-ransomware-like", StringComparison.OrdinalIgnoreCase))
         {
             Console.WriteLine("Controlled encryption notice: real AES encryption is used only on simulator-created test files, with local restore metadata.");
             Console.WriteLine("This is a defensive test workload, not ransomware, persistence, privilege escalation, or process termination.");
@@ -1324,6 +1621,12 @@ public sealed record SimulatorRunSummary(
 
     [JsonPropertyName("safety_notice")]
     public string? SafetyNotice { get; init; }
+
+    [JsonPropertyName("advanced_simulation_report_path")]
+    public string? AdvancedSimulationReportPath { get; init; }
+
+    [JsonPropertyName("advanced_restore_successful")]
+    public bool? AdvancedRestoreSuccessful { get; init; }
 }
 
 public sealed record MeasurementContext(
@@ -1349,6 +1652,8 @@ public sealed record ScenarioPlan(string Name, int PlannedFileCount)
             "suspicious-mass-write" => new ScenarioPlan("suspicious-mass-write", 100),
             "suspicious-rename" => new ScenarioPlan("suspicious-rename", 100),
             "controlled-real-encryption" => new ScenarioPlan("controlled-real-encryption", SafeSimulatorRunner.ControlledEncryptionFileCount),
+            "controlled-ransomware-like-advanced" => new ScenarioPlan("controlled-ransomware-like-advanced", SafeSimulatorRunner.ControlledEncryptionFileCount),
+            "advanced-ransomware-like" => new ScenarioPlan("advanced-ransomware-like", SafeSimulatorRunner.ControlledEncryptionFileCount),
             "controlled-termination-demo" => new ScenarioPlan("controlled-termination-demo", 100),
             _ => throw new ArgumentException($"Unknown scenario: {scenario}")
         };
@@ -1369,6 +1674,7 @@ internal sealed class ScenarioContext(
     ScenarioPlan plan,
     string runDirectory,
     TimeSpan operationDelay,
+    MeasurementContext? measurementContext,
     CancellationToken cancellationToken)
 {
     public ScenarioPlan Plan { get; } = plan;
@@ -1376,6 +1682,8 @@ internal sealed class ScenarioContext(
     public string RunDirectory { get; } = runDirectory;
 
     public TimeSpan OperationDelay { get; } = operationDelay;
+
+    public MeasurementContext? MeasurementContext { get; } = measurementContext;
 
     public CancellationToken CancellationToken { get; } = cancellationToken;
 
@@ -1390,6 +1698,8 @@ internal sealed class ScenarioContext(
     public int FilesDeleted { get; set; }
 
     public ControlledEncryptionRunResult? ControlledEncryptionResult { get; set; }
+
+    public AdvancedRansomwareLikeReport? AdvancedSimulationReport { get; set; }
 }
 
 public sealed record ControlledEncryptedFileMetadata(
@@ -1424,3 +1734,55 @@ public sealed record ControlledEncryptionRestoreReport(
     [property: JsonPropertyName("restore_successful")] bool RestoreSuccessful,
     [property: JsonPropertyName("checked_at")] DateTimeOffset CheckedAt,
     [property: JsonPropertyName("report_path")] string ReportPath);
+
+public sealed record AdvancedEncryptedFileMetadata(
+    [property: JsonPropertyName("original_path")] string OriginalPath,
+    [property: JsonPropertyName("encrypted_path")] string EncryptedPath,
+    [property: JsonPropertyName("backup_path")] string BackupPath,
+    [property: JsonPropertyName("iv")] string Iv,
+    [property: JsonPropertyName("encrypted_at")] DateTimeOffset EncryptedAt,
+    [property: JsonPropertyName("restored_at")] DateTimeOffset? RestoredAt);
+
+public sealed record AdvancedRansomwareLikeRestoreMetadata(
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("scenario")] string Scenario,
+    [property: JsonPropertyName("algorithm")] string Algorithm,
+    [property: JsonPropertyName("key")] string Key,
+    [property: JsonPropertyName("key_notice")] string KeyNotice,
+    [property: JsonPropertyName("encrypted_files")] IReadOnlyList<AdvancedEncryptedFileMetadata> EncryptedFiles,
+    [property: JsonPropertyName("created_at")] DateTimeOffset CreatedAt);
+
+public sealed record AdvancedRansomwareLikeReport(
+    [property: JsonPropertyName("measurement_id")] string? MeasurementId,
+    [property: JsonPropertyName("run_id")] string RunId,
+    [property: JsonPropertyName("scenario")] string Scenario,
+    [property: JsonPropertyName("target_directory")] string TargetDirectory,
+    [property: JsonPropertyName("safety_marker_verified")] bool SafetyMarkerVerified,
+    [property: JsonPropertyName("files_planned")] int FilesPlanned,
+    [property: JsonPropertyName("files_created")] int FilesCreated,
+    [property: JsonPropertyName("files_encrypted")] int FilesEncrypted,
+    [property: JsonPropertyName("files_renamed")] int FilesRenamed,
+    [property: JsonPropertyName("files_deleted")] int FilesDeleted,
+    [property: JsonPropertyName("files_restored")] int FilesRestored,
+    [property: JsonPropertyName("ransom_note_created")] bool RansomNoteCreated,
+    [property: JsonPropertyName("subdirectories_touched")] IReadOnlyList<string> SubdirectoriesTouched,
+    [property: JsonPropertyName("started_at")] DateTimeOffset StartedAt,
+    [property: JsonPropertyName("finished_at")] DateTimeOffset FinishedAt,
+    [property: JsonPropertyName("duration_ms")] long DurationMs,
+    [property: JsonPropertyName("restore_metadata_path")] string RestoreMetadataPath,
+    [property: JsonPropertyName("restore_successful")] bool RestoreSuccessful,
+    [property: JsonPropertyName("evaluation_status")] string EvaluationStatus,
+    [property: JsonPropertyName("worker_delay_ms")] int WorkerDelayMs,
+    [property: JsonPropertyName("report_path")] string ReportPath,
+    [property: JsonPropertyName("aggregate_enforcement_enabled")] bool AggregateEnforcementEnabled,
+    [property: JsonPropertyName("aggregate_block_observed")] bool AggregateBlockObserved,
+    [property: JsonPropertyName("aggregate_block_action_attempted")] bool AggregateBlockActionAttempted,
+    [property: JsonPropertyName("aggregate_block_action_successful")] bool AggregateBlockActionSuccessful,
+    [property: JsonPropertyName("aggregate_block_action_result")] string AggregateBlockActionResult,
+    [property: JsonPropertyName("aggregate_block_denied_reason")] string? AggregateBlockDeniedReason,
+    [property: JsonPropertyName("final_decision_source")] string FinalDecisionSource,
+    [property: JsonPropertyName("files_processed_before_aggregate_block")] int? FilesProcessedBeforeAggregateBlock,
+    [property: JsonPropertyName("files_processed_before_aggregate_termination")] int? FilesProcessedBeforeAggregateTermination,
+    [property: JsonPropertyName("first_aggregate_block_at")] DateTimeOffset? FirstAggregateBlockAt,
+    [property: JsonPropertyName("aggregate_response_latency_ms")] long? AggregateResponseLatencyMs,
+    [property: JsonPropertyName("max_aggregate_score")] double? MaxAggregateScore);
