@@ -2,10 +2,18 @@ param(
     [int]$Port = 8000,
     [switch]$NoAccessLog,
     [switch]$WaitForReady,
-    [int]$TimeoutSeconds = 30
+    [ValidateSet("legacy_event_features", "silrad_process_events_v1", "silrad_process_events_v2")]
+    [string]$Representation = "legacy_event_features",
+    [int]$TimeoutSeconds = 30,
+    [ValidateSet("random_forest", "extra_trees", "hist_gradient")]
+    [string]$ModelId
 )
 
 $ErrorActionPreference = "Stop"
+if ($ModelId) {
+    $ModelId = $ModelId.ToLowerInvariant()
+    $Representation = "silrad_process_events_v2"
+}
 
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $mlDirectory = Join-Path $repoRoot "ml-python"
@@ -202,7 +210,7 @@ function Write-PidFile {
 
 function Invoke-ApiModelInfo {
     try {
-        return Invoke-RestMethod -Uri "$baseUri/model-info" -Method Get -TimeoutSec 2 -ErrorAction Stop
+        return Invoke-RestMethod -Uri "$baseUri/model-info?representation=$Representation" -Method Get -TimeoutSec 2 -ErrorAction Stop
     } catch {
         return $null
     }
@@ -229,8 +237,13 @@ function Wait-ApiReady {
     $lastError = $null
     while ((Get-Date) -lt $deadline) {
         try {
-            $health = Invoke-RestMethod -Uri "$baseUri/health" -Method Get -TimeoutSec 2 -ErrorAction Stop
-            $modelInfo = Invoke-RestMethod -Uri "$baseUri/model-info" -Method Get -TimeoutSec 2 -ErrorAction Stop
+            $health = Invoke-RestMethod -Uri "$baseUri/health?representation=$Representation" -Method Get -TimeoutSec 2 -ErrorAction Stop
+            $modelInfo = Invoke-RestMethod -Uri "$baseUri/model-info?representation=$Representation" -Method Get -TimeoutSec 2 -ErrorAction Stop
+            if ($Representation -in @("silrad_process_events_v1", "silrad_process_events_v2") -and
+                (-not $modelInfo.silrad_model_loaded -or $modelInfo.input_representation -ne $Representation)) {
+                throw "SILRAD process event model is unavailable or the API is an older version. Train the model and restart the API."
+            }
+            if ($ModelId -and $modelInfo.model_id -ne $ModelId) { throw "The API loaded a different SILRAD model." }
             if ($health -and $modelInfo) {
                 return $modelInfo
             }
@@ -246,6 +259,9 @@ function Wait-ApiReady {
 
 $existingModelInfo = Invoke-ApiModelInfo
 if ($existingModelInfo) {
+    if ($ModelId -and $existingModelInfo.model_id -ne $ModelId) {
+        throw "The running API uses a different model. Stop it before changing models."
+    }
     $existingPidInfo = Read-PidFile
     $portOwnerPid = Get-PortOwnerPid
     if (-not $portOwnerPid -and $existingPidInfo) {
@@ -292,7 +308,9 @@ $stdoutPath = Join-Path $logsDirectory "python_api_stdout.log"
 $stderrPath = Join-Path $logsDirectory "python_api_stderr.log"
 $previousPort = $env:RANSOMWARE_DEFENSE_API_PORT
 $previousAccessLog = $env:RANSOMWARE_DEFENSE_API_ACCESS_LOG
+$previousModel = $env:RANSOMWARE_DEFENSE_PROCESS_MODEL
 try {
+    if ($ModelId) { $env:RANSOMWARE_DEFENSE_PROCESS_MODEL = $ModelId }
     $env:RANSOMWARE_DEFENSE_API_PORT = [string]$Port
     if ($NoAccessLog) {
         $env:RANSOMWARE_DEFENSE_API_ACCESS_LOG = "false"
@@ -311,6 +329,7 @@ try {
 } finally {
     $env:RANSOMWARE_DEFENSE_API_PORT = $previousPort
     $env:RANSOMWARE_DEFENSE_API_ACCESS_LOG = $previousAccessLog
+    $env:RANSOMWARE_DEFENSE_PROCESS_MODEL = $previousModel
 }
 
 if ($WaitForReady) {

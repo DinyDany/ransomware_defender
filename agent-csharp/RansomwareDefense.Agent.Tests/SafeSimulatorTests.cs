@@ -5,17 +5,11 @@ using Xunit;
 namespace RansomwareDefense.Agent.Tests;
 
 [Trait("Category", "Integration")]
+[Collection(nameof(ControllerTestWorkspace))]
 public sealed class SafeSimulatorTests : IDisposable
 {
-    private readonly string _summaryDirectory = Path.Combine(
-        Path.GetTempPath(),
-        $"rd-safe-simulator-{Guid.NewGuid():N}");
-    private readonly string _eventsLogPath;
-
-    public SafeSimulatorTests()
-    {
-        _eventsLogPath = Path.Combine(_summaryDirectory, "logs", "events.jsonl");
-    }
+    private readonly ControllerTestWorkspace _workspace = new();
+    private string EventsLogPath => Path.Combine(_workspace.RunDirectory, "logs", "events.jsonl");
 
     [Fact]
     public void ValidateTargetDirectory_RejectsAnyDirectoryOutsideConfiguredTestFolder()
@@ -23,7 +17,8 @@ public sealed class SafeSimulatorTests : IDisposable
         var exception = Assert.Throws<InvalidOperationException>(() =>
             SafeSimulatorRunner.ValidateTargetDirectory(Path.GetTempPath()));
 
-        Assert.Contains(SafeSimulatorRunner.DefaultTargetDirectory, exception.Message);
+        Assert.Contains(_workspace.TargetDirectory, exception.Message);
+        Assert.Throws<InvalidOperationException>(() => SafeSimulatorRunner.ValidateTargetDirectory(SafeSimulatorRunner.DefaultTargetDirectory));
     }
 
     [Fact]
@@ -46,7 +41,7 @@ public sealed class SafeSimulatorTests : IDisposable
         Assert.True(document.RootElement.TryGetProperty("worker_process_id", out var workerProcessId));
         Assert.Equal(JsonValueKind.Null, workerProcessId.ValueKind);
 
-        var eventsLog = await File.ReadAllTextAsync(_eventsLogPath);
+        var eventsLog = await File.ReadAllTextAsync(EventsLogPath);
         Assert.Contains("\"eventType\":\"simulator_scenario_start\"", eventsLog);
         Assert.Contains("\"eventType\":\"simulator_scenario_end\"", eventsLog);
         Assert.Contains($"\"run_id\":\"{summary.RunId}\"", eventsLog);
@@ -66,7 +61,7 @@ public sealed class SafeSimulatorTests : IDisposable
         Assert.True(File.Exists(summary.SummaryPath));
 
         var runDirectory = Path.Combine(
-            SafeSimulatorRunner.DefaultTargetDirectory,
+            _workspace.TargetDirectory,
             "SafeSimulator",
             summary.RunId);
         var extensions = Directory.GetFiles(runDirectory)
@@ -112,36 +107,12 @@ public sealed class SafeSimulatorTests : IDisposable
     [Trait("Category", "Integration")]
     public async Task ControlledRealEncryption_RefusesToRunWithoutSafetyMarker()
     {
-        var markerPath = Path.Combine(
-            SafeSimulatorRunner.DefaultTargetDirectory,
-            SafeSimulatorRunner.SafetyMarkerFileName);
-        var temporaryMarkerPath = $"{markerPath}.{Guid.NewGuid():N}.bak";
-        var movedMarker = false;
-        Directory.CreateDirectory(SafeSimulatorRunner.DefaultTargetDirectory);
-        if (File.Exists(markerPath))
-        {
-            File.Move(markerPath, temporaryMarkerPath);
-            movedMarker = true;
-        }
-
-        try
-        {
-            var runner = CreateRunner();
-
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                runner.RunAsync("controlled-real-encryption"));
-
-            Assert.Equal(
-                "Safety marker missing. Refusing to run controlled encryption workload.",
-                exception.Message);
-        }
-        finally
-        {
-            if (movedMarker && File.Exists(temporaryMarkerPath))
-            {
-                File.Move(temporaryMarkerPath, markerPath);
-            }
-        }
+        var runner = CreateRunner();
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_workspace.TargetDirectory));
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            runner.RunAsync("controlled-real-encryption"));
+        Assert.Equal("Safety marker missing. Refusing to run controlled encryption workload.", exception.Message);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_workspace.TargetDirectory));
     }
 
     [Fact]
@@ -149,12 +120,15 @@ public sealed class SafeSimulatorTests : IDisposable
     [Trait("Category", "LongRunning")]
     public async Task ControlledRealEncryption_CreatesEncryptedFilesAndRestoreMetadata()
     {
+        _workspace.StageWorker();
         var runner = CreateRunner();
         await runner.InitializeTestDirectoryAsync();
 
         var summary = await runner.RunAsync("controlled-real-encryption");
 
         Assert.Equal("controlled-real-encryption", summary.Scenario);
+        Assert.Equal(0, summary.WorkerExitCode);
+        Assert.Equal(_workspace.TargetDirectory, summary.TargetDirectory);
         Assert.True(summary.RealEncryptionUsed);
         Assert.True(summary.RestoreAvailable);
         Assert.True(summary.SafetyMarkerVerified);
@@ -164,7 +138,7 @@ public sealed class SafeSimulatorTests : IDisposable
         Assert.Equal(
             5,
             Directory.GetFiles(
-                Path.Combine(SafeSimulatorRunner.DefaultTargetDirectory, "SafeSimulator", summary.RunId),
+                Path.Combine(_workspace.TargetDirectory, "SafeSimulator", summary.RunId),
                 "*.enc.test").Length);
     }
 
@@ -173,8 +147,12 @@ public sealed class SafeSimulatorTests : IDisposable
     [Trait("Category", "LongRunning")]
     public async Task ControlledRealEncryptionRestore_RestoresOriginalContent()
     {
+        _workspace.StageWorker();
         var runner = CreateRunner();
         await runner.InitializeTestDirectoryAsync();
+        Directory.CreateDirectory(Path.GetDirectoryName(EventsLogPath)!);
+        await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(EventsLogPath)!, "current_measurement_context.json"),
+            """{"measurement_id":"restore-parent"}""");
         var summary = await runner.RunAsync("controlled-real-encryption");
         var metadataJson = await File.ReadAllTextAsync(summary.KeyMetadataPath!);
         using var metadata = JsonDocument.Parse(metadataJson);
@@ -186,10 +164,29 @@ public sealed class SafeSimulatorTests : IDisposable
         var report = await runner.RestoreControlledRealEncryptionAsync();
 
         Assert.True(report.RestoreSuccessful);
+        Assert.Equal("restore-parent", report.MeasurementId);
+        Assert.Equal(summary.RunId, report.RunId);
         Assert.Equal(5, report.RestoredFiles);
         Assert.True(File.Exists(originalPath));
         Assert.Equal(expectedContent, await File.ReadAllTextAsync(originalPath));
         Assert.True(File.Exists(report.ReportPath));
+    }
+
+    [Fact]
+    public async Task ControlledScenarioKeepsExistingMeasurementIdentity()
+    {
+        _workspace.StageWorker();
+        var runner = CreateRunner();
+        await runner.InitializeTestDirectoryAsync();
+        Directory.CreateDirectory(Path.GetDirectoryName(EventsLogPath)!);
+        var path = Path.Combine(Path.GetDirectoryName(EventsLogPath)!, "current_measurement_context.json");
+        const string context = """{"measurement_id":"parent"}""";
+        await File.WriteAllTextAsync(path, context);
+        var summary = await runner.RunAsync("controlled-termination-demo");
+        Assert.Equal(context, await File.ReadAllTextAsync(path));
+        Assert.Equal("parent", summary.MeasurementId);
+        Assert.NotEqual("parent", summary.RunId);
+        Assert.Equal(Environment.ProcessId, summary.SimulatorProcessId);
     }
 
     [Fact]
@@ -240,25 +237,14 @@ public sealed class SafeSimulatorTests : IDisposable
         Assert.Equal(plannedFileCount, plan.PlannedFileCount);
     }
 
-    public void Dispose()
-    {
-        if (Directory.Exists(_summaryDirectory))
-        {
-            Directory.Delete(_summaryDirectory, recursive: true);
-        }
-
-        if (File.Exists(_eventsLogPath))
-        {
-            File.Delete(_eventsLogPath);
-        }
-    }
+    public void Dispose() => _workspace.Dispose();
 
     private SafeSimulatorRunner CreateRunner()
     {
         return new SafeSimulatorRunner(
-            SafeSimulatorRunner.DefaultTargetDirectory,
-            _summaryDirectory,
-            _eventsLogPath,
+            _workspace.TargetDirectory,
+            Path.Combine(_workspace.RunDirectory, "logs", "simulator_runs"),
+            EventsLogPath,
             controlledEncryptionFileCount: 5,
             operationDelay: TimeSpan.Zero);
     }

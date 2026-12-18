@@ -15,6 +15,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\config\MeasurementTestDirectory.cs" />
+    <EmbeddedResource Include="..\..\config\silrad_process_events_v1.json" LogicalName="silrad_process_events_v1.json" />
+    <EmbeddedResource Include="..\..\config\silrad_process_events_v2.json" LogicalName="silrad_process_events_v2.json" />
     <None Update="appsettings.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

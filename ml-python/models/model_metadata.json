@@ -1,0 +1,31 @@
+{
+  "model_name": "silrad_random_forest",
+  "model_type": "RandomForestClassifier",
+  "trained_at": "2026-05-06T19:07:32.106365+00:00",
+  "train_file": "SILRAD-dataset-SILRAD-1.0/fasttext-trainmodel.csv",
+  "feature_count": 36,
+  "class_mapping": {
+    "0": "goodware",
+    "1": "ransomware"
+  },
+  "recommended_threshold": 0.3,
+  "notes": "Defensive research prototype trained on local SILRAD CSV data. No malware is downloaded or executed.",
+  "validation_metrics": {
+    "accuracy": 0.99975,
+    "precision": 1.0,
+    "recall": 0.9915254237288136,
+    "f1": 0.9957446808510638,
+    "confusion_matrix": [
+      [
+        7764,
+        0
+      ],
+      [
+        2,
+        234
+      ]
+    ]
+  },
+  "recommended_threshold_reason": "Selected the lowest false-positive-rate threshold that keeps ransomware recall at or above 0.85 among the tested thresholds.",
+  "threshold_report_path": "ml-python/reports/threshold_evaluation.csv"
+}

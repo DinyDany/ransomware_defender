@@ -105,6 +105,8 @@ param(
     [bool]$StartAgent = $false,
     [bool]$StartPythonApi = $false,
     [int]$AgentReadyTimeoutSeconds = 60,
+    [ValidateRange(0, 3600)][int]$ObservationSeconds = 0,
+    [bool]$RequireNewAgent = $false,
     [bool]$OpenDashboard = $true,
     [bool]$ExportRootReports = $false,
     [bool]$ExportThesisPackage = $true,
@@ -114,10 +116,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "measurement_progress.ps1")
+. (Join-Path $PSScriptRoot "agent_process_inspection.ps1")
+. (Join-Path $PSScriptRoot "measurement_test_directory.ps1")
 
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $logsDirectory = Join-Path $repoRoot "logs"
-$targetDirectory = "C:\RansomwareDefenseTest"
+$targetDirectory = Get-MeasurementTestDirectory -Workspace $repoRoot
 $agentProject = Join-Path $repoRoot "agent-csharp\RansomwareDefense.Agent\RansomwareDefense.Agent.csproj"
 $simulatorProject = Join-Path $repoRoot "simulator\RansomwareDefense.SafeSimulator"
 $appsettingsPath = Join-Path $repoRoot "agent-csharp\RansomwareDefense.Agent\appsettings.json"
@@ -169,33 +174,10 @@ function Read-JsonFile {
     }
 }
 
-function Get-AgentDetectionMethod {
-    param([string]$ProcessName, [string]$CommandLine)
-
-    if ([string]::Equals($ProcessName, "RansomwareDefense.Agent", [StringComparison]::OrdinalIgnoreCase)) {
-        return "process_name"
-    }
-
-    if ([string]::Equals($ProcessName, "dotnet", [StringComparison]::OrdinalIgnoreCase) -and
-        $CommandLine -like "*RansomwareDefense.Agent*") {
-        return "dotnet_command_line"
-    }
-
-    if ($CommandLine -like "*agent-csharp\RansomwareDefense.Agent*") {
-        return "agent_path_command_line"
-    }
-
-    if ($CommandLine -like "*RansomwareDefense.Agent.csproj*") {
-        return "agent_csproj_command_line"
-    }
-
-    return $null
-}
-
 function Get-AgentProcessDetections {
     try {
         $detections = @()
-        foreach ($process in @(Get-CimInstance Win32_Process -ErrorAction Stop)) {
+        foreach ($process in @(Get-AgentProcessCandidates)) {
             $rawProcessName = [string]$process.Name
             $processName = if ($rawProcessName.EndsWith(".exe", [StringComparison]::OrdinalIgnoreCase)) {
                 [System.IO.Path]::GetFileNameWithoutExtension($rawProcessName)
@@ -216,8 +198,7 @@ function Get-AgentProcessDetections {
 
         return @($detections | Sort-Object ProcessId)
     } catch {
-        Write-Warning "Agent process detection failed: $_"
-        return @()
+        throw $_
     }
 }
 
@@ -236,9 +217,11 @@ function Test-SilradPythonApiReady {
     $lastError = $null
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
         try {
-            $health = Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" -Method Get -TimeoutSec 5 -ErrorAction Stop
+            $representation = if ($settings.Model.InputRepresentation) { [string]$settings.Model.InputRepresentation } else { "legacy_event_features" }
+            $health = Invoke-RestMethod -Uri "http://127.0.0.1:8000/health?representation=$representation" -Method Get -TimeoutSec 5 -ErrorAction Stop
+            if (-not $health.model_loaded) { throw "The selected model is not loaded by the Python API." }
             try {
-                $modelInfo = Invoke-RestMethod -Uri "http://127.0.0.1:8000/model-info" -Method Get -TimeoutSec 5 -ErrorAction Stop
+                $modelInfo = Invoke-RestMethod -Uri "http://127.0.0.1:8000/model-info?representation=$representation" -Method Get -TimeoutSec 5 -ErrorAction Stop
             } catch {
                 throw "Python API /health responded, but /model-info failed: $($_.Exception.Message)"
             }
@@ -328,8 +311,20 @@ function Start-MeasurementAgent {
     $script:agentStderrLog = Join-Path $logsDirectory "measurement_agent_stderr.log"
 
     Write-Host "Starting RansomwareDefense.Agent..."
+    $agentArguments = "run --project `"$agentProject`""
+    if ($RequireNewAgent) {
+        Set-MeasurementProgress agent 'Agent fordítása'
+        dotnet build $agentProject --disable-build-servers --nologo
+        if ($LASTEXITCODE -ne 0) { throw "Agent build failed." }
+        $assembly = Get-ChildItem (Join-Path (Split-Path $agentProject -Parent) "bin/Debug/net*/RansomwareDefense.Agent.dll") |
+            Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if (-not $assembly) { throw "Built Agent assembly not found." }
+        $agentArguments = "`"$($assembly.FullName)`""
+    }
+    Set-MeasurementProgress agent 'Várakozás az agent indulására'
     $process = Start-Process -FilePath "dotnet" `
-        -ArgumentList "run --project `"$agentProject`"" `
+        -ArgumentList $agentArguments `
+        -WorkingDirectory $repoRoot `
         -WindowStyle Hidden `
         -RedirectStandardOutput $script:agentStdoutLog `
         -RedirectStandardError $script:agentStderrLog `
@@ -358,6 +353,7 @@ function Start-MeasurementAgent {
 }
 
 function Stop-StartedMeasurementAgent {
+    if ($script:agentStoppedByScript) { return }
     if (-not $script:agentStartedByScript) {
         if ($script:agentReusedExisting) {
             Write-Host "Existing agent was reused; leaving it running."
@@ -390,11 +386,29 @@ function Stop-StartedMeasurementAgent {
         }
 
         Write-Host "Stopping Agent process started by measurement runner (PID $($process.Id))..."
+        if ($RequireNewAgent) {
+            $requestPath = Join-Path $logsDirectory "measurement_stop.request"
+            $ackPath = Join-Path $logsDirectory "measurement_shutdown.json"
+            [System.IO.File]::WriteAllText($requestPath, (Get-Date).ToUniversalTime().ToString("o"))
+            for ($second = 0; $second -lt 135; $second++) {
+                if ($process.HasExited) { break }
+                Start-Sleep -Seconds 1
+                $process.Refresh()
+            }
+            if ($process.HasExited -and (Test-Path -LiteralPath $ackPath)) {
+                $ack = Read-JsonFile $ackPath
+                $script:agentStoppedByScript = $true
+                $script:agentStopResult = if ($ack.drain_completed) { "drained" } else { "drain_incomplete" }
+                return
+            }
+            Write-Warning "Agent did not acknowledge a drained shutdown; measurement completeness cannot be confirmed."
+            $script:agentStopResult = "forced_without_drain_acknowledgment"
+        }
         if ($process.MainWindowHandle -ne 0) {
             [void]$process.CloseMainWindow()
             if ($process.WaitForExit(5000)) {
                 $script:agentStoppedByScript = $true
-                $script:agentStopResult = "stopped_gracefully"
+                $script:agentStopResult = "stopped_without_drain_acknowledgment"
                 return
             }
         }
@@ -404,7 +418,7 @@ function Stop-StartedMeasurementAgent {
         $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
         if (-not $process) {
             $script:agentStoppedByScript = $true
-            $script:agentStopResult = "stopped_gracefully"
+            $script:agentStopResult = "stopped_without_drain_acknowledgment"
             return
         }
 
@@ -523,9 +537,32 @@ function Save-MeasurementMetadata {
         -AgentStopResult $agentStopResult `
         -AgentStdoutLog $agentStdoutLog `
         -AgentStderrLog $agentStderrLog `
+        -TargetDirectory $targetDirectory `
         -Notes "Created by run_measurement.ps1." `
         -CreateIfMissing
 
+    if ($settings.Model.InputRepresentation -like "silrad_process_events_*") {
+        $schema = Read-JsonFile (Join-Path $repoRoot "config/$($settings.Model.InputRepresentation).json")
+        $metadata | Add-Member -NotePropertyName "input_representation" -NotePropertyValue $settings.Model.InputRepresentation -Force
+        $metadata.primary_detection_model = "SILRAD process event model"
+        $metadata.decision_source_candidate = "SILRAD_PROCESS_EVENT_MODEL"
+        $report = Read-JsonFile (Join-Path $logsDirectory "silrad_ml_decision_report.json")
+        if ($report.measurement_id -eq $measurementId) {
+            Set-ObjectProperty $metadata "model_id" $report.model_id
+            Set-ObjectProperty $metadata "model_sha256" $report.model_sha256
+        }
+        $metadata.silrad_feature_count = @($schema.feature_columns).Count
+        $metadata.rest_endpoint = $settings.Model.RestEndpoint
+    }
+    $shutdown = Read-JsonFile (Join-Path $logsDirectory "measurement_shutdown.json")
+    $quality = if ($shutdown) { [string]$shutdown.data_quality } else { "unknown" }
+    if ($Status -eq "completed" -and $RequireNewAgent -and -not $shutdown) { $quality = "incomplete" }
+    $metadata | Add-Member -NotePropertyName "data_quality" -NotePropertyValue $quality -Force
+    Set-ObjectProperty $metadata "run_sysmon_readiness_check" ([bool]$RunSysmonReadinessCheck)
+    if ($shutdown) {
+        $shutdown | Add-Member -NotePropertyName "measurement_id" -NotePropertyValue $measurementId -Force
+        $shutdown | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $logsDirectory "measurement_shutdown.json") -Encoding UTF8
+    }
     $metadata | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $metadataPath -Encoding UTF8
 
     $contextPath = Join-Path $logsDirectory "current_measurement_context.json"
@@ -535,6 +572,7 @@ function Save-MeasurementMetadata {
         measurement_id = $metadata.measurement_id
         active_profile = $metadata.active_profile
         dry_run = $metadata.dry_run
+        data_quality = $quality
         started_at = $metadata.started_at
         finished_at = $metadata.finished_at
         scenario_group = if ($RunControlledEncryptionPrevention) {
@@ -557,6 +595,29 @@ function Invoke-Step {
 
     Write-Host ""
     Write-Host "== $Name =="
+    $activity = switch ($Name) {
+        'initialize_test_directory' { @('prepare', 'Tesztkönyvtár és szimulátor előkészítése') }
+        'start_python_api' { @('prepare', 'Modell API indítása') }
+        'python_api_health_check' { @('prepare', 'Modell API ellenőrzése') }
+        'agent_check' { @('agent', 'Agent ellenőrzése és indítása') }
+        'timed_observation' { @('measurement', 'Események megfigyelése') }
+        'safe_tests' { @('measurement', 'Tesztkörnyezet előkészítése') }
+        'holdout_collection' { @('measurement', 'Holdout-adatok gyűjtése') }
+        'holdout_evaluation' { @('measurement', 'Mentett holdout-adatok értékelése') }
+        'controlled_termination_demo' { @('measurement', 'Tesztfolyamat leállításának vizsgálata') }
+        'advanced_ransomware_like_simulation' { @('measurement', 'Haladó szimuláció futtatása') }
+        'controlled_encryption_prevention' { @('measurement', 'Kontrollált titkosítás vizsgálata') }
+        'silrad_ml_decision_report' { @('reports', 'Modell döntéseinek összesítése') }
+        'silrad_process_window_report' { @('reports', 'Folyamatablakok összesítése') }
+        'sysmon_event_coverage_report' { @('reports', 'Eseménylefedettség ellenőrzése') }
+        'sysmon_silrad_readiness_check' { @('reports', 'Sysmon-készültség ellenőrzése') }
+        'safe_worker_silrad_feature_gap_report' { @('reports', 'Jellemzők lefedettségének ellenőrzése') }
+        'export_dashboard_root' { @('export', 'HTML-dashboard készítése') }
+        'export_dashboard_archive' { @('export', 'HTML-dashboard készítése') }
+        'export_thesis_package' { @('export', 'Dashboard és riportcsomag készítése') }
+        default { @('export', 'Mérési összefoglaló készítése') }
+    }
+    Set-MeasurementProgress -Phase $activity[0] -Detail $activity[1]
     try {
         & $Action
     } catch {
@@ -564,6 +625,13 @@ function Invoke-Step {
         Save-MeasurementMetadata -Status "failed" -FailedStep $Name -ErrorMessage $message -FinishedAt ((Get-Date).ToUniversalTime().ToString("o")) | Out-Null
         throw "Measurement step failed: $Name. $message"
     }
+}
+
+function Test-ConfirmedWorkerTermination {
+    param($Action)
+    return $Action.dryRun -eq $false -and $Action.attempted_real_action -eq $true -and
+        $Action.termination_allowed -eq $true -and $Action.target_process_name -eq "RansomwareDefense.SafeWorker" -and
+        $Action.real_action_result -eq "controlled_test_process_terminated"
 }
 
 function Test-ReportExists {
@@ -946,7 +1014,7 @@ function Ensure-ScopedPreventionResponseReport {
 
     $dryRunActions = @($actions | Where-Object { $_.dryRun -eq $true }).Count
     $realActions = @($actions | Where-Object { $_.dryRun -eq $false -or $_.attempted_real_action -eq $true }).Count
-    $successfulTerminations = @($actions | Where-Object { $_.real_action_result -eq "controlled_test_process_terminated" }).Count
+    $successfulTerminations = @($actions | Where-Object { Test-ConfirmedWorkerTermination $_ }).Count
     $deniedTerminations = @($actions | Where-Object { $_.termination_allowed -eq $false }).Count
     $report = [ordered]@{
         measurement_id = $measurementId
@@ -980,6 +1048,7 @@ function Ensure-ScopedPreventionTestEvaluationReport {
     }
 
     $passed = [bool]$PreventionReport.prevention_successful
+    $status = if ($passed) { "passed" } elseif ($PreventionReport.evaluation_status -eq "partial_pass") { "partial_pass" } else { "failed" }
     $report = [ordered]@{
         measurement_id = $measurementId
         measurement_name = $MeasurementName
@@ -987,18 +1056,20 @@ function Ensure-ScopedPreventionTestEvaluationReport {
         active_profile = $activeProfile
         total_scenarios = 1
         passed_scenarios = if ($passed) { 1 } else { 0 }
-        partial_scenarios = 0
-        failed_scenarios = if ($passed) { 0 } else { 1 }
+        partial_scenarios = [int]($status -eq "partial_pass")
+        failed_scenarios = [int]($status -eq "failed")
         scenario_results = @([ordered]@{
             scenario = "controlled-real-encryption-prevention"
+            measurement_id = $measurementId
+            run_id = $PreventionReport.run_id
+            worker_process_id = $PreventionReport.worker_process_id
+            successful_test_terminations = [int]($PreventionReport.controlled_termination_successful -eq $true)
+            prevention_successful = $passed
             expected_result = "prevention"
-            total_decisions = if ($PreventionReport.first_block_at) { 1 } else { 0 }
-            allow_count = 0
-            warn_count = 0
-            block_count = if ($PreventionReport.first_block_at) { 1 } else { 0 }
-            event_level_allow = 0
-            event_level_warn = 0
-            event_level_block = 0
+            total_decisions = $PreventionReport.total_safeworker_ml_decisions
+            allow_count = $PreventionReport.safeworker_ml_allow_count
+            warn_count = $PreventionReport.safeworker_ml_warn_count
+            block_count = $PreventionReport.safeworker_ml_block_count
             aggregate_allow_windows = $PreventionReport.process_window_allow_windows
             aggregate_warn_windows = $PreventionReport.process_window_warn_windows
             aggregate_block_windows = $PreventionReport.process_window_block_windows
@@ -1008,7 +1079,7 @@ function Ensure-ScopedPreventionTestEvaluationReport {
             files_encrypted_before_termination = $PreventionReport.files_encrypted_before_termination
             files_restored = $PreventionReport.files_restored
             restore_successful = $PreventionReport.restore_successful
-            evaluation_status = if ($PreventionReport.evaluation_status) { [string]$PreventionReport.evaluation_status } elseif ($passed) { "passed" } else { "failed" }
+            evaluation_status = $status
             evaluation_reason = $PreventionReport.evaluation_reason
             test_passed = $passed
         })
@@ -1025,53 +1096,38 @@ function New-AdvancedRansomwareLikeTestEvaluationReport {
         return $null
     }
 
-    $passed = [string]::Equals([string]$advancedReport.evaluation_status, "passed", [System.StringComparison]::OrdinalIgnoreCase) -or
-        $advancedReport.restore_successful -eq $true
-    $processWindowReport = Read-JsonFile (Join-Path $logsDirectory "silrad_process_window_report.json")
-    $report = [ordered]@{
-        measurement_id = $measurementId
-        measurement_name = $MeasurementName
-        measurement_type = $MeasurementType
-        active_profile = $activeProfile
-        total_scenarios = 1
-        passed_scenarios = if ($passed) { 1 } else { 0 }
-        partial_scenarios = 0
-        failed_scenarios = if ($passed) { 0 } else { 1 }
-        scenario_results = @([ordered]@{
+    # Keep the agent's attributed decisions. Restore success belongs to the simulator.
+    $path = Join-Path $logsDirectory "test_evaluation_report.json"
+    $report = Read-JsonFile $path
+    if ($advancedReport.measurement_id -ne $measurementId) { throw "Advanced report belongs to another measurement." }
+    $scenario = $report.scenario_results | Where-Object {
+        $_.run_id -eq $advancedReport.run_id -and $_.measurement_id -eq $measurementId
+    } | Select-Object -First 1
+    if (-not $scenario) {
+        $scenario = [pscustomobject]@{
             measurement_id = $measurementId
-            scenario = if ($advancedReport.scenario) { [string]$advancedReport.scenario } else { "advanced-ransomware-like" }
+            scenario = $advancedReport.scenario
             run_id = $advancedReport.run_id
             expected_result = "process_window_warn_or_block"
             total_decisions = 0
             allow_count = 0
             warn_count = 0
             block_count = 0
-            event_level_allow = 0
-            event_level_warn = 0
-            event_level_block = 0
-            aggregate_allow_windows = if ($processWindowReport) { $processWindowReport.allow_windows } else { $null }
-            aggregate_warn_windows = if ($processWindowReport) { $processWindowReport.warn_windows } else { $null }
-            aggregate_block_windows = if ($processWindowReport) { $processWindowReport.block_windows } else { $null }
-            aggregate_enforcement_successful = $advancedReport.aggregate_block_action_successful
-            final_decision_source = $advancedReport.final_decision_source
-            detection_count = 0
-            detection_rate = 0
-            block_rate = 0
-            allow_rate = 0
-            files_planned = $advancedReport.files_planned
-            files_encrypted = $advancedReport.files_encrypted
-            files_renamed = $advancedReport.files_renamed
-            files_deleted = $advancedReport.files_deleted
-            restore_successful = $advancedReport.restore_successful
-            evaluation_status = if ($passed) { "passed" } else { "failed" }
-            evaluation_reason = "Advanced simulator safety and restore status; process/window aggregation is reported separately."
-            test_passed = $passed
-        })
-        generated_at = (Get-Date).ToUniversalTime().ToString("o")
-        source = "advanced_ransomware_like_report"
+        }
+        $report = [pscustomobject]@{
+            measurement_id = $measurementId
+            measurement_name = $MeasurementName
+            measurement_type = $MeasurementType
+            active_profile = $activeProfile
+            scenario_results = @($scenario)
+            generated_at = (Get-Date).ToUniversalTime().ToString("o")
+        }
     }
-
-    $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $logsDirectory "test_evaluation_report.json") -Encoding UTF8
+    foreach ($field in @("files_planned","files_encrypted","files_renamed","files_deleted","restore_successful","worker_process_id")) {
+        if ($null -ne $advancedReport.$field) { Set-ObjectProperty $scenario $field $advancedReport.$field }
+    }
+    $report = Update-TestReportAggregateScenarioFields -TestReport $report -AdvancedRansomwareLikeReport $advancedReport
+    $report | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath $path -Encoding UTF8
     return $report
 }
 
@@ -1107,38 +1163,30 @@ function Update-AdvancedRansomwareLikeAggregateReport {
     }
 
     $processWindowConfig = Get-SilradAggregationConfig
-    $processWindowReport = Read-JsonFile (Join-Path $logsDirectory "silrad_process_window_report.json")
-    $processWindowSummary = Get-SilradProcessWindowSummary
-    $processWindowBlock = $processWindowSummary.first_block
-    $processWindowBlockObserved = if ($processWindowReport -and $null -ne $processWindowReport.aggregate_block_observed) {
-        [bool]$processWindowReport.aggregate_block_observed
-    } else {
-        $null -ne $processWindowBlock
-    }
-    $processWindowBlockAt = if ($processWindowReport -and $processWindowReport.first_aggregate_block_at) {
-        Convert-ToDateTimeOffsetOrNull $processWindowReport.first_aggregate_block_at
-    } else {
-        $processWindowSummary.first_block_at
-    }
-    $maxAggregateScore = if ($processWindowReport -and $null -ne $processWindowReport.max_aggregate_score) {
-        [double]$processWindowReport.max_aggregate_score
-    } elseif (@($processWindowSummary.windows).Count -gt 0) {
-        (@($processWindowSummary.windows) | ForEach-Object { [double]$_.payload.silrad_aggregate_score } | Measure-Object -Maximum).Maximum
-    } else {
-        0
-    }
-    $aggregateBlockTiming = if ($processWindowReport -and $processWindowReport.aggregate_block_timing) {
-        [string]$processWindowReport.aggregate_block_timing
-    } else {
-        "none"
-    }
-    $immediateAttempted = $processWindowReport -and [int](Get-ReportPropertyValue $processWindowReport "immediate_enforcement_action_count") -gt 0
-    $immediateSuccessful = $processWindowReport -and [int](Get-ReportPropertyValue $processWindowReport "immediate_enforcement_success_count") -gt 0
-    $immediateLatency = if ($processWindowReport) { Get-ReportPropertyValue $processWindowReport "immediate_response_latency_ms" } else { $null }
-    $immediateResult = if ($processWindowReport) { Get-ReportPropertyValue $processWindowReport "first_immediate_action_result" } else { $null }
-
     $state = Read-JsonFile (Join-Path $logsDirectory "controlled_encryption_worker_state.json")
-    $workerProcessId = if ($state -and $state.worker_process_id) { [int]$state.worker_process_id } else { $null }
+    if ($state.measurement_id -ne $measurementId -or $state.run_id -ne $advancedReport.run_id -or
+        $advancedReport.measurement_id -ne $measurementId -or [int]$state.worker_process_id -le 0) {
+        throw "The advanced worker cannot be linked to this measurement."
+    }
+    $workerProcessId = [int]$state.worker_process_id
+    $processWindowSummary = Get-SilradProcessWindowSummary -WorkerProcessId $workerProcessId
+    $processWindowBlock = $processWindowSummary.first_block
+    $processWindowBlockObserved = $null -ne $processWindowBlock
+    $processWindowBlockAt = $processWindowSummary.first_block_at
+    $maxAggregateScore = ($processWindowSummary.windows | ForEach-Object { [double]$_.payload.silrad_aggregate_score } | Measure-Object -Maximum).Maximum
+    $aggregateBlockTiming = if (-not $processWindowBlock) { "none" }
+        elseif ($processWindowBlock.payload.early_block_triggered) { "early_runtime" }
+        elseif ($processWindowBlock.payload.finalization_late_block) { "finalization_late" }
+        else { "window_close" }
+    $immediateAttempted = @($processWindowSummary.immediate_attempted_actions).Count -gt 0
+    $immediateSuccessful = @($processWindowSummary.immediate_successful_actions).Count -gt 0
+    $immediateLatency = $processWindowSummary.first_immediate_action.payload.response_latency_ms
+    $immediateResult = $processWindowSummary.first_immediate_action.payload.action_result
+    Set-ObjectProperty $advancedReport "worker_process_id" $workerProcessId
+    foreach ($decision in @("allow","warn","block")) {
+        $field = "${decision}_windows"
+        Set-ObjectProperty $advancedReport "aggregate_$field" @($processWindowSummary.$field).Count
+    }
     $startedAt = if ($advancedReport.started_at) { Convert-ToDateTimeOffsetOrNull $advancedReport.started_at } else { $null }
     $actions = @(Get-JsonLines -Path (Join-Path $logsDirectory "response_actions.jsonl") -Since $startedAt -MustContainAny @("SILRAD_PROCESS_WINDOW_AGGREGATION") | Where-Object {
         (
@@ -1147,28 +1195,18 @@ function Update-AdvancedRansomwareLikeAggregateReport {
             [string]::Equals([string]$_.source, "SILRAD_PROCESS_WINDOW_AGGREGATION", [System.StringComparison]::OrdinalIgnoreCase) -or
             [string]::Equals([string]$_.decision_source, "SILRAD_PROCESS_WINDOW_AGGREGATION", [System.StringComparison]::OrdinalIgnoreCase)
         ) -and (
-            $null -eq $workerProcessId -or $_.target_process_id -eq $workerProcessId -or
-            [string]::Equals([string]$_.target_process_name, "RansomwareDefense.SafeWorker", [System.StringComparison]::OrdinalIgnoreCase)
+            $_.target_process_id -eq $workerProcessId
         )
     } | Sort-Object { Convert-ToDateTimeOffsetOrNull $_.timestamp })
     $firstAction = $actions | Select-Object -First 1
-    $successfulAction = $actions | Where-Object { [string]::Equals([string]$_.real_action_result, "controlled_test_process_terminated", [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+    $successfulAction = $actions | Where-Object { Test-ConfirmedWorkerTermination $_ } | Select-Object -First 1
     $firstActionAt = if ($firstAction) { Convert-ToDateTimeOffsetOrNull $firstAction.timestamp } else { $null }
     $successfulActionAt = if ($successfulAction) { Convert-ToDateTimeOffsetOrNull $successfulAction.timestamp } else { $null }
 
-    $restoreMetadata = if ($advancedReport.restore_metadata_path) { Read-JsonFile ([string]$advancedReport.restore_metadata_path) } else { $null }
+    $restoreMetadata = Get-AdvancedRestoreMetadata -RunId $state.run_id
     $encryptedFiles = if ($restoreMetadata -and $restoreMetadata.encrypted_files) { @($restoreMetadata.encrypted_files) } else { @() }
-    $filesBeforeAggregateBlock = if ($processWindowReport -and $null -ne $processWindowReport.files_encrypted_before_first_aggregate_block) {
-        [int]$processWindowReport.files_encrypted_before_first_aggregate_block
-    } elseif ($processWindowBlockAt) {
-        @($encryptedFiles | Where-Object {
-            $encryptedAt = Convert-ToDateTimeOffsetOrNull $_.encrypted_at
-            $encryptedAt -and $encryptedAt -le $processWindowBlockAt
-        }).Count
-    } else {
-        $null
-    }
-    $filesBeforeAggregateTermination = if ($successfulActionAt) {
+    $filesBeforeAggregateBlock = $processWindowSummary.files_encrypted_before_first_block
+    $filesBeforeAggregateTermination = if ($successfulActionAt -and $restoreMetadata) {
         @($encryptedFiles | Where-Object {
             $encryptedAt = Convert-ToDateTimeOffsetOrNull $_.encrypted_at
             $encryptedAt -and $encryptedAt -le $successfulActionAt
@@ -1181,25 +1219,11 @@ function Update-AdvancedRansomwareLikeAggregateReport {
     } else {
         $null
     }
-    $actionAttempted = if ($processWindowReport -and $null -ne $processWindowReport.enforcement_action_count) {
-        [int]$processWindowReport.enforcement_action_count -gt 0
-    } else {
-        @($actions | Where-Object { $_.attempted_real_action -eq $true }).Count -gt 0
-    }
-    $actionSuccessful = if ($processWindowReport -and $null -ne $processWindowReport.enforcement_success_count) {
-        [int]$processWindowReport.enforcement_success_count -gt 0
-    } else {
-        $null -ne $successfulAction
-    }
-    $finalDecisionSource = if ($actionSuccessful) { "SILRAD_PROCESS_WINDOW_AGGREGATION" } else { "PENDING_AGGREGATE_EVALUATION" }
+    $actionAttempted = @($actions | Where-Object { $_.attempted_real_action -eq $true }).Count -gt 0
+    $actionSuccessful = $null -ne $successfulAction
+    $finalDecisionSource = if ($processWindowBlockObserved -or $actionSuccessful) { "SILRAD_PROCESS_WINDOW_AGGREGATION" } else { $null }
     $actionResult = if ($firstAction -and $firstAction.real_action_result) { [string]$firstAction.real_action_result } else { "not_attempted" }
-    $deniedReason = if ($processWindowReport -and $processWindowReport.first_denied_reason) {
-            [string]$processWindowReport.first_denied_reason
-        } elseif ($firstAction -and (
-            $firstAction.termination_allowed -eq $false -or
-            [string]::Equals([string]$firstAction.real_action_result, "worker_already_exited", [System.StringComparison]::OrdinalIgnoreCase))) {
-            [string]$firstAction.termination_reason
-        } else { $null }
+    $deniedReason = $processWindowSummary.enforcement_denied_actions | Select-Object -First 1 -ExpandProperty termination_reason
     $firstAggregateBlockAtText = if ($processWindowBlockAt) { $processWindowBlockAt.ToUniversalTime().ToString("o") } else { $null }
     $filesAffectedBeforeTermination = if ($null -ne $filesBeforeAggregateTermination) { $filesBeforeAggregateTermination * 3 } else { $null }
 
@@ -1262,7 +1286,7 @@ function Copy-CurrentMeasurementReportsToRunArchive {
     $scope = Get-CurrentMeasurementScope -SourceDirectory $logsDirectory -LogsDirectory $logsDirectory -MeasurementId $measurementId
 
     if ($IncludeJsonl) {
-        foreach ($relativePath in @("events.jsonl", "alerts.jsonl", "response_actions.jsonl")) {
+        foreach ($relativePath in @("events.jsonl", "simulator_events.jsonl", "alerts.jsonl", "response_actions.jsonl")) {
             $sourcePath = Join-Path $logsDirectory $relativePath
             if (Test-Path -LiteralPath $sourcePath) {
                 Copy-ScopedJsonlFile `
@@ -1274,6 +1298,7 @@ function Copy-CurrentMeasurementReportsToRunArchive {
     }
 
     $filesToArchive = @(
+        "measurement_shutdown.json",
         "run_metadata.json",
         "health_status.json",
         "test_evaluation_report.json",
@@ -1282,6 +1307,7 @@ function Copy-CurrentMeasurementReportsToRunArchive {
         "response_report.json",
         "logger_diagnostics.json",
         "file_activity_model_comparison_report.json",
+        "file_activity_model_holdout_report.json",
         "silrad_ml_decision_report.json",
         "silrad_process_window_report.json",
         "sysmon_event_coverage_report.json",
@@ -1415,6 +1441,8 @@ function Convert-ToDateTimeOffsetOrNull {
         return $null
     }
 
+    if ($Value -is [DateTimeOffset]) { return $Value }
+    if ($Value -is [DateTime]) { return [DateTimeOffset]::new($Value) }
     try {
         return [DateTimeOffset]::Parse([string]$Value, [System.Globalization.CultureInfo]::InvariantCulture)
     } catch {
@@ -1464,7 +1492,7 @@ function Get-JsonLines {
                     $match = [regex]::Match($line, '"timestamp"\s*:\s*"([^"]+)"')
                     if ($match.Success) {
                         $lineTimestamp = Convert-ToDateTimeOffsetOrNull $match.Groups[1].Value
-                        if ($lineTimestamp -and $lineTimestamp -lt $Since.Value) {
+                        if ($lineTimestamp -and $lineTimestamp -lt [DateTimeOffset]$Since) {
                             continue
                         }
                     }
@@ -1495,8 +1523,9 @@ function Test-ContainsSafeworker {
 function Test-UnderTestDirectory {
     param($Value)
 
+    $directory = if ($targetDirectory) { $targetDirectory } else { 'C:\RansomwareDefenseTest' }
     return -not [string]::IsNullOrWhiteSpace([string]$Value) -and
-        ([string]$Value).IndexOf("C:\RansomwareDefenseTest", [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+        ([string]$Value).IndexOf($directory, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
 }
 
 function Get-FileNameOrNull {
@@ -1513,7 +1542,96 @@ function Get-FileNameOrNull {
     }
 }
 
+function New-ProcessEventMeasurementReport {
+    $events = @(Get-JsonLines -Path (Join-Path $logsDirectory "events.jsonl") `
+        -Since (Convert-ToDateTimeOffsetOrNull $measurementStartedAt) -MustContainAny @("SILRAD_PROCESS_EVENT_DECISION") |
+        Where-Object { $_.eventType -eq "SILRAD_PROCESS_EVENT_DECISION" -and $_.payload -and
+            (-not $_.measurement_id -or $_.measurement_id -eq $measurementId) -and
+            (-not $_.payload.measurement_id -or $_.payload.measurement_id -eq $measurementId) })
+    $scored = @($events | Where-Object { $_.payload.model_available -eq $true })
+    $probabilities = @($scored | ForEach-Object { [double]$_.payload.ransomware_probability })
+    $schema = Read-JsonFile (Join-Path $repoRoot "config/$($settings.Model.InputRepresentation).json")
+    $health = Test-SilradPythonApiReady -MaxAttempts 1
+    $latest = if ($scored.Count -gt 0) { $scored[-1].payload } else { $null }
+    $hashes = @($scored | ForEach-Object { $_.payload.model_sha256 } | Where-Object { $_ } | Sort-Object -Unique)
+    if ($hashes.Count -gt 1 -or ($hashes.Count -and $health.model_info.model_sha256 -and
+        $hashes[0] -ne $health.model_info.model_sha256)) {
+        throw "The SILRAD decisions and the API do not identify a single model."
+    }
+
+    $metadata = Read-JsonFile (Join-Path $logsDirectory "run_metadata.json")
+    $state = Read-JsonFile (Join-Path $logsDirectory "controlled_encryption_worker_state.json")
+    $workerRuns = @{}
+    foreach ($file in Get-ChildItem (Join-Path $logsDirectory "simulator_runs") -File -Filter "*.json" -ErrorAction SilentlyContinue) {
+        $run = Read-JsonFile $file.FullName
+        if ($run.measurement_id -ne $measurementId -or $run.run_id -ne $file.BaseName -or
+            ($metadata.scenario_run_ids -and $run.run_id -notin $metadata.scenario_run_ids)) { continue }
+        $workerId = [int]$run.worker_process_id
+        if (-not $workerId -and $state.measurement_id -eq $measurementId -and $state.run_id -eq $run.run_id) {
+            $workerId = [int]$state.worker_process_id
+        }
+        if ($workerId -gt 0) { $workerRuns[$workerId] = @($workerRuns[$workerId]) + $run }
+    }
+    $worker = @($scored | Where-Object {
+        $event = $_
+        if ([IO.Path]::GetFileName([string]$event.payload.image) -ne "RansomwareDefense.SafeWorker.exe") { return $false }
+        $at = Convert-ToDateTimeOffsetOrNull $(if ($event.payload.event_utc) { $event.payload.event_utc } else { $event.timestamp })
+        foreach ($run in $workerRuns[[int]$event.payload.process_id]) {
+            if ($run -and $at -ge (Convert-ToDateTimeOffsetOrNull $run.started_at) -and
+                $at -le (Convert-ToDateTimeOffsetOrNull $run.finished_at)) { return $true }
+        }
+        return $false
+    })
+    $workerScores = @($worker | ForEach-Object { [double]$_.payload.ransomware_probability })
+    $report = [ordered]@{
+        measurement_id = $measurementId
+        generated_at = (Get-Date).ToUniversalTime().ToString("o")
+        active_profile = $activeProfile
+        primary_detection_model = "SILRAD process event model"
+        model_source = "Published SILRAD process event sequences"
+        input_representation = $settings.Model.InputRepresentation
+        model_id = $health.model_info.model_id
+        model_sha256 = if ($hashes.Count) { $hashes[0] } else { $health.model_info.model_sha256 }
+        evaluation_status = if ($scored.Count) { "scored" } else { "inconclusive" }
+        min_events = $schema.min_events
+        model_scorer = "REST"
+        rest_endpoint = $settings.Model.RestEndpoint
+        feature_count = @($schema.feature_columns).Count
+        decision_mode = $settings.SilradModel.DecisionMode
+        warn_threshold = if ($latest) { $latest.warn_threshold } else { $null }
+        block_threshold = if ($latest) { $latest.block_threshold } else { $null }
+        total_ml_decisions = $scored.Count
+        unavailable_predictions = $events.Count - $scored.Count
+        total_safeworker_ml_decisions = $worker.Count
+        safeworker_ml_allow_count = @($worker | Where-Object { $_.payload.ml_decision -eq "allow" }).Count
+        safeworker_ml_warn_count = @($worker | Where-Object { $_.payload.ml_decision -eq "warn" }).Count
+        safeworker_ml_block_count = @($worker | Where-Object { $_.payload.ml_decision -eq "block" }).Count
+        max_safeworker_ml_probability = ($workerScores | Measure-Object -Maximum).Maximum
+        average_safeworker_ml_probability = ($workerScores | Measure-Object -Average).Average
+        ml_allow_count = @($scored | Where-Object { $_.payload.ml_decision -eq "allow" }).Count
+        ml_warn_count = @($scored | Where-Object { $_.payload.ml_decision -eq "warn" }).Count
+        ml_block_count = @($scored | Where-Object { $_.payload.ml_decision -eq "block" }).Count
+        max_ml_probability = if ($scored.Count -gt 0) { ($probabilities | Measure-Object -Maximum).Maximum } else { $null }
+        average_ml_probability = if ($scored.Count -gt 0) { ($probabilities | Measure-Object -Average).Average } else { $null }
+        predictions_recorded = $scored.Count -gt 0
+        silrad_model_loaded = $scored.Count -gt 0 -or $health.available
+        silrad_using_mock_model = $false
+        rest_api_status = if ($health.available) { "available" } else { "unavailable" }
+        latest_decisions = @($scored | Select-Object -Last 20 | ForEach-Object {
+            [ordered]@{ timestamp = $_.timestamp; image = $_.payload.image; processId = $_.payload.process_id
+                event_code = $_.payload.event_code
+                ml_probability = $_.payload.ransomware_probability; ml_decision = $_.payload.ml_decision
+                final_decision = $_.payload.final_decision; final_decision_source = $_.payload.final_decision_source }
+        })
+    }
+    $report | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $logsDirectory "silrad_ml_decision_report.json") -Encoding UTF8
+    return $report
+}
+
 function New-SilradMlDecisionReport {
+    if ($settings.Model.InputRepresentation -like "silrad_process_events_*") {
+        return New-ProcessEventMeasurementReport
+    }
     $eventsPath = Join-Path $logsDirectory "events.jsonl"
     $reportPath = Join-Path $logsDirectory "silrad_ml_decision_report.json"
     $startedAt = Convert-ToDateTimeOffsetOrNull $measurementStartedAt
@@ -1553,12 +1671,12 @@ function New-SilradMlDecisionReport {
     })
     $uniqueProbabilities = @($probabilities | ForEach-Object { [math]::Round([double]$_, 6) } | Sort-Object -Unique)
     $safeworkerDecisions = @($decisions | Where-Object {
-        Test-ContainsSafeworker $_.payload.image -or
-        Test-ContainsSafeworker $_.payload.commandLine -or
-        Test-ContainsSafeworker $_.payload.parentImage -or
-        Test-ContainsSafeworker $_.payload.parentCommandLine -or
-        Test-ContainsSafeworker $_.payload.process_name -or
-        Test-ContainsSafeworker $_.payload.parent_process_name
+        (Test-ContainsSafeworker $_.payload.image) -or
+        (Test-ContainsSafeworker $_.payload.commandLine) -or
+        (Test-ContainsSafeworker $_.payload.parentImage) -or
+        (Test-ContainsSafeworker $_.payload.parentCommandLine) -or
+        (Test-ContainsSafeworker $_.payload.process_name) -or
+        (Test-ContainsSafeworker $_.payload.parent_process_name)
     })
     $safeworkerProbabilities = @($safeworkerDecisions | ForEach-Object {
         if ($null -ne $_.payload.ml_probability) { [double]$_.payload.ml_probability }
@@ -1745,11 +1863,21 @@ function Get-SilradAggregationConfig {
     return $config
 }
 
+function Get-AdvancedRestoreMetadata {
+    param([string]$RunId)
+    if ($RunId -notmatch '^[a-zA-Z0-9_-]+$') { return $null }
+    $restore = Read-JsonFile (Join-Path $logsDirectory "advanced_ransomware_like/${RunId}_restore_metadata.json")
+    if ($restore.run_id -eq $RunId) { return $restore }
+}
+
 function Get-SilradProcessWindowSummary {
+    param([int]$WorkerProcessId = 0)
     $eventsPath = Join-Path $logsDirectory "events.jsonl"
     $startedAt = Convert-ToDateTimeOffsetOrNull $measurementStartedAt
     $events = @(Get-JsonLines -Path $eventsPath -Since $startedAt -MustContainAny @("SILRAD_PROCESS_WINDOW_DECISION") | Where-Object {
         $_.eventType -eq "SILRAD_PROCESS_WINDOW_DECISION" -and
+        (-not $_.measurement_id -or $_.measurement_id -eq $measurementId) -and
+        ($WorkerProcessId -eq 0 -or $_.payload.process_id -eq $WorkerProcessId) -and
         $_.payload -and
         (
             [string]::IsNullOrWhiteSpace([string]$_.payload.measurement_id) -or
@@ -1785,6 +1913,7 @@ function Get-SilradProcessWindowSummary {
     $firstBlockAt = if ($firstBlock.Count -gt 0) { Convert-ToDateTimeOffsetOrNull $firstBlock[0].timestamp } else { $null }
     $actionsPath = Join-Path $logsDirectory "response_actions.jsonl"
     $actions = @(Get-JsonLines -Path $actionsPath -Since $startedAt -MustContainAny @("SILRAD_PROCESS_WINDOW_AGGREGATION") | Where-Object {
+        ($WorkerProcessId -eq 0 -or $_.target_process_id -eq $WorkerProcessId) -and
         (
             [string]::Equals([string]$_.measurement_id, [string]$measurementId, [System.StringComparison]::OrdinalIgnoreCase)
         ) -and (
@@ -1792,7 +1921,7 @@ function Get-SilradProcessWindowSummary {
             [string]::Equals([string]$_.decision_source, "SILRAD_PROCESS_WINDOW_AGGREGATION", [System.StringComparison]::OrdinalIgnoreCase)
         )
     } | Sort-Object { Convert-ToDateTimeOffsetOrNull $_.timestamp })
-    $successfulActions = @($actions | Where-Object { [string]::Equals([string]$_.real_action_result, "controlled_test_process_terminated", [System.StringComparison]::OrdinalIgnoreCase) })
+    $successfulActions = @($actions | Where-Object { Test-ConfirmedWorkerTermination $_ })
     $deniedActions = @($actions | Where-Object {
         $_.termination_allowed -eq $false -or
         $_.attempted_real_action -eq $false -or
@@ -1802,6 +1931,8 @@ function Get-SilradProcessWindowSummary {
     $firstEnforced = $successfulActions | Select-Object -First 1
     $immediateActions = @(Get-JsonLines -Path $eventsPath -Since $startedAt -MustContainAny @("SILRAD_IMMEDIATE_ENFORCEMENT_ACTION") | Where-Object {
         $_.eventType -eq "SILRAD_IMMEDIATE_ENFORCEMENT_ACTION" -and
+        (-not $_.measurement_id -or $_.measurement_id -eq $measurementId) -and
+        ($WorkerProcessId -eq 0 -or $_.payload.process_id -eq $WorkerProcessId) -and
         $_.payload -and
         (
             [string]::IsNullOrWhiteSpace([string]$_.payload.measurement_id) -or
@@ -1832,13 +1963,14 @@ function Get-SilradProcessWindowSummary {
         $matchingKey = $keyCandidates | Where-Object { $_.Name -like "$expectedEncryptionRunId*" } | Select-Object -First 1
         if ($matchingKey) {
             $keyMetadata = Read-JsonFile $matchingKey.FullName
+            if ($keyMetadata.run_id -ne $expectedEncryptionRunId) { $keyMetadata = $null }
         }
     }
     $encryptedFiles = if ($keyMetadata -and $keyMetadata.encrypted_files) { @($keyMetadata.encrypted_files) } else { @() }
     if ($encryptedFiles.Count -eq 0) {
         $advancedReport = Read-JsonFile (Join-Path $logsDirectory "advanced_ransomware_like_report.json")
-        $advancedRestoreMetadata = if ($advancedReport -and $advancedReport.restore_metadata_path) {
-            Read-JsonFile ([string]$advancedReport.restore_metadata_path)
+        $advancedRestoreMetadata = if ($advancedReport.measurement_id -eq $measurementId -and $advancedReport.run_id -eq $expectedEncryptionRunId) {
+            Get-AdvancedRestoreMetadata -RunId $expectedEncryptionRunId
         } else {
             $null
         }
@@ -1847,12 +1979,8 @@ function Get-SilradProcessWindowSummary {
         }
     }
 
-    $filesBeforeFirstBlock = if ($firstBlockAt -and $keyMetadata -and $encryptedFiles.Count -gt 0) {
-        @($encryptedFiles | Where-Object {
-            $encryptedAt = Convert-ToDateTimeOffsetOrNull $_.encrypted_at
-            $encryptedAt -and $encryptedAt -le $firstBlockAt
-        }).Count
-    } elseif ($firstBlockAt -and $encryptedFiles.Count -gt 0) {
+    $filesBeforeFirstBlock = if ($firstBlockAt -and $encryptedFiles.Count -gt 0 -and
+        $firstBlock[0].payload.process_id -eq $state.worker_process_id) {
         @($encryptedFiles | Where-Object {
             $encryptedAt = Convert-ToDateTimeOffsetOrNull $_.encrypted_at
             $encryptedAt -and $encryptedAt -le $firstBlockAt
@@ -1932,6 +2060,9 @@ function Wait-SilradAggregateDrain {
 }
 
 function New-SilradProcessWindowReport {
+    # Process event models already implement their own causal windows; the
+    # legacy heuristic aggregate is neither their scorer nor their metric.
+    if ($settings.Model.InputRepresentation -like "silrad_process_events_*") { return $null }
     $reportPath = Join-Path $logsDirectory "silrad_process_window_report.json"
     $config = Get-SilradAggregationConfig
     $summary = Get-SilradProcessWindowSummary
@@ -1971,14 +2102,20 @@ function New-SilradProcessWindowReport {
     $topWindows = @($windows | Select-Object -First 20 | ForEach-Object {
         $window = $_
         $matchingAction = @($enforcementActions | Where-Object {
-            ($null -ne $window.payload.process_id -and $_.target_process_id -eq $window.payload.process_id) -or
-            ([string]::Equals([string]$_.target_process_name, [string]$window.payload.process_name, [System.StringComparison]::OrdinalIgnoreCase))
+            $null -ne $window.payload.process_id -and $_.target_process_id -eq $window.payload.process_id -and
+            $window.payload.aggregate_decision -eq "block" -and
+            (Convert-ToDateTimeOffsetOrNull $_.features.window_start) -eq (Convert-ToDateTimeOffsetOrNull $window.payload.window_start)
         } | Select-Object -First 1)
+        # A partial window is observed only up to the evaluation time. Keep its nominal length separately.
+        $nominalEnd = Convert-ToDateTimeOffsetOrNull $window.payload.window_end
+        $evaluatedAt = Convert-ToDateTimeOffsetOrNull $window.timestamp
+        $partial = $null -ne $nominalEnd -and $null -ne $evaluatedAt -and $evaluatedAt -lt $nominalEnd
         [ordered]@{
             process_id = $window.payload.process_id
             process_name = $window.payload.process_name
             window_start = $window.payload.window_start
-            window_end = $window.payload.window_end
+            window_end = if ($partial) { $evaluatedAt.ToUniversalTime().ToString("o") } else { $window.payload.window_end }
+            partial_window = $partial
             total_event_count = $window.payload.total_event_count
             file_create_count = $window.payload.file_create_count
             file_delete_count = $window.payload.file_delete_count
@@ -1995,7 +2132,7 @@ function New-SilradProcessWindowReport {
             worker_running_when_decided = if ($matchingAction.Count -gt 0) { -not ([string]::Equals([string]$matchingAction[0].real_action_result, "worker_already_exited", [System.StringComparison]::OrdinalIgnoreCase)) } else { $null }
             enforcement_candidate = [bool]$window.payload.enforcement_candidate
             enforcement_attempted = if ($matchingAction.Count -gt 0) { [bool]$matchingAction[0].attempted_real_action } else { $false }
-            enforcement_successful = if ($matchingAction.Count -gt 0) { [string]::Equals([string]$matchingAction[0].real_action_result, "controlled_test_process_terminated", [System.StringComparison]::OrdinalIgnoreCase) } else { $false }
+            enforcement_successful = if ($matchingAction.Count -gt 0) { Test-ConfirmedWorkerTermination $matchingAction[0] } else { $false }
             enforcement_result = if ($matchingAction.Count -gt 0) { [string]$matchingAction[0].real_action_result } else { $null }
             denied_reason = if ($matchingAction.Count -gt 0 -and (
                     $matchingAction[0].termination_allowed -eq $false -or
@@ -2107,7 +2244,7 @@ function New-IsolatedLabEnforcementReport {
         )
     } | Sort-Object { Convert-ToDateTimeOffsetOrNull $_.timestamp })
     $attemptedActions = @($actions | Where-Object { $_.attempted_real_action -eq $true })
-    $successfulActions = @($actions | Where-Object { [string]::Equals([string]$_.real_action_result, "controlled_test_process_terminated", [System.StringComparison]::OrdinalIgnoreCase) })
+    $successfulActions = @($actions | Where-Object { Test-ConfirmedWorkerTermination $_ })
     $deniedActions = @($actions | Where-Object {
         $_.termination_allowed -eq $false -or
         $_.attempted_real_action -eq $false -or
@@ -2219,7 +2356,9 @@ function New-SysmonEventCoverageReport {
     $eventsPath = Join-Path $logsDirectory "events.jsonl"
     $reportPath = Join-Path $logsDirectory "sysmon_event_coverage_report.json"
     $startedAt = Convert-ToDateTimeOffsetOrNull $measurementStartedAt
-    $events = Get-JsonLines -Path $eventsPath -Since $startedAt -MustContainAny @("sysmon_event", "response_decision", "SILRAD_ML_DECISION")
+    $events = Get-JsonLines -Path $eventsPath -Since $startedAt -MustContainAny @("sysmon_event", "response_decision", "SILRAD_ML_DECISION", "SILRAD_PROCESS_EVENT_DECISION")
+    $events = @($events | Where-Object { (-not $_.measurement_id -or $_.measurement_id -eq $measurementId) -and
+        (-not $_.payload.measurement_id -or $_.payload.measurement_id -eq $measurementId) })
     $sysmonEvents = @($events | Where-Object { $_.eventType -eq "sysmon_event" -and $_.payload -and $_.payload.sysmon })
     $scoredDecisions = @($events | Where-Object {
         ($_.eventType -eq "SILRAD_ML_DECISION" -and $_.payload) -or
@@ -2230,18 +2369,24 @@ function New-SysmonEventCoverageReport {
             $_.payload.ml_decision_source -eq "MOCK_SCORER"
         ))
     })
-    $scoredCodes = @($scoredDecisions | ForEach-Object { $_.payload.eventCode } | Where-Object { $null -ne $_ })
+    if ($settings.Model.InputRepresentation -like "silrad_process_events_*") {
+        $scoredDecisions = @($events | Where-Object { $_.eventType -eq "SILRAD_PROCESS_EVENT_DECISION" -and $_.payload.model_available -eq $true })
+    } else {
+        $predictionRecords = @($events | Where-Object { $_.eventType -eq "SILRAD_ML_DECISION" -and $_.payload })
+        if ($predictionRecords.Count -gt 0) { $scoredDecisions = $predictionRecords }
+    }
+    $scoredCodes = @($scoredDecisions | ForEach-Object { if ($null -ne $_.payload.eventCode) { $_.payload.eventCode } else { $_.payload.event_code } } | Where-Object { $null -ne $_ })
     $allCodes = @($sysmonEvents | ForEach-Object { $_.payload.sysmon.eventCode } | Where-Object { $null -ne $_ })
     $safeworkerEvents = @($sysmonEvents | Where-Object {
-        Test-ContainsSafeworker $_.payload.sysmon.image -or
-        Test-ContainsSafeworker $_.payload.sysmon.commandLine -or
-        Test-ContainsSafeworker $_.payload.sysmon.parentImage -or
-        Test-ContainsSafeworker $_.payload.sysmon.parentCommandLine
+        (Test-ContainsSafeworker $_.payload.sysmon.image) -or
+        (Test-ContainsSafeworker $_.payload.sysmon.commandLine) -or
+        (Test-ContainsSafeworker $_.payload.sysmon.parentImage) -or
+        (Test-ContainsSafeworker $_.payload.sysmon.parentCommandLine)
     })
     $testDirectoryEvents = @($sysmonEvents | Where-Object {
-        Test-UnderTestDirectory $_.payload.sysmon.targetObject -or
-        Test-UnderTestDirectory $_.payload.sysmon.image -or
-        Test-UnderTestDirectory $_.payload.sysmon.commandLine
+        (Test-UnderTestDirectory $_.payload.sysmon.targetObject) -or
+        (Test-UnderTestDirectory $_.payload.sysmon.image) -or
+        (Test-UnderTestDirectory $_.payload.sysmon.commandLine)
     })
     $scoredCodeSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($code in $scoredCodes) {
@@ -2302,7 +2447,7 @@ function Invoke-SysmonSilradReadinessCheck {
         throw "Sysmon SILRAD readiness script not found: $scriptPath"
     }
 
-    & $scriptPath -LastMinutes 60 -MaxEvents 5000 -OutputDirectory $logsDirectory
+    & $scriptPath -StartedAt $measurementStartedAt -FinishedAt ((Get-Date).ToUniversalTime().ToString("o")) -MaxEvents 5000 -OutputDirectory $logsDirectory
     if ($LASTEXITCODE -ne 0) {
         throw "check_sysmon_silrad_readiness.ps1 failed."
     }
@@ -2451,6 +2596,31 @@ function New-SafeWorkerSilradFeatureGapReport {
     $eventsPath = Join-Path $logsDirectory "events.jsonl"
     $reportPath = Join-Path $logsDirectory "safe_worker_silrad_feature_gap_report.json"
     $summaryPath = Join-Path $logsDirectory "safe_worker_silrad_feature_gap_summary.md"
+    if ($settings.Model.InputRepresentation -like "silrad_process_events_*") {
+        $decisions = Read-JsonFile (Join-Path $logsDirectory "silrad_ml_decision_report.json")
+        if ($decisions.measurement_id -ne $measurementId -or $decisions.input_representation -ne $settings.Model.InputRepresentation) {
+            throw "Missing or unrelated SILRAD process event report."
+        }
+        $report = [ordered]@{
+            measurement_id = $measurementId
+            generated_at = (Get-Date).ToUniversalTime().ToString("o")
+            input_representation = $decisions.input_representation
+            model_id = $decisions.model_id
+            feature_count = $decisions.feature_count
+            safe_worker_scored_rows = $decisions.total_safeworker_ml_decisions
+            safe_worker_max_probability = $decisions.max_safeworker_ml_probability
+            safe_worker_average_probability = $decisions.average_safeworker_ml_probability
+            allow_count = $decisions.safeworker_ml_allow_count
+            warn_count = $decisions.safeworker_ml_warn_count
+            block_count = $decisions.safeworker_ml_block_count
+        }
+        $report | ConvertTo-Json | Set-Content -LiteralPath $reportPath -Encoding UTF8
+        @("# SILRAD v2 – SafeWorker", "", "Mérés – $measurementId", "",
+            "Értékelt ablakok – $($report.safe_worker_scored_rows)",
+            "Engedélyezés – $($report.allow_count), figyelmeztetés – $($report.warn_count), blokkolási javaslat – $($report.block_count)"
+        ) | Set-Content -LiteralPath $summaryPath -Encoding UTF8
+        return $report
+    }
     $verificationPath = Join-Path (Join-Path $logsDirectory "silrad_verification") "silrad_model_verification_report.json"
     $featureColumnsPath = Join-Path $repoRoot "ml-python\models\silrad_feature_columns.json"
     $verification = Read-JsonFile $verificationPath
@@ -2632,6 +2802,8 @@ function New-ControlledEncryptionPreventionReport {
     $logSince = if ($encryptionStartedAt) { $encryptionStartedAt.AddSeconds(-5) } else { $null }
     $workerProcessId = if ($state -and $state.worker_process_id) { [int]$state.worker_process_id } else { $null }
     $events = Get-JsonLines -Path $eventsPath -Since $logSince -MustContainAny @("response_decision", "sysmon_event", "SILRAD_ML_DECISION", "SILRAD_PROCESS_WINDOW_DECISION")
+    $events = @($events | Where-Object { (-not $_.measurement_id -or $_.measurement_id -eq $measurementId) -and
+        (-not $_.payload.measurement_id -or $_.payload.measurement_id -eq $measurementId) })
     $actionPatterns = @("RansomwareDefense.SafeWorker", "SILRAD_PROCESS_WINDOW_AGGREGATION", "controlled_test_process_terminated", "denied")
     if ($null -ne $workerProcessId) {
         $actionPatterns += [string]$workerProcessId
@@ -2652,15 +2824,13 @@ function New-ControlledEncryptionPreventionReport {
             }
         }
         if ([string]::IsNullOrWhiteSpace($keyMetadataPath)) {
-            $keyMetadataPath = $keyCandidates[0].FullName
+            throw "No encryption metadata for the selected worker run."
         }
         $keyMetadata = Read-JsonFile $keyMetadataPath
-        if ($keyMetadata -and $keyMetadata.run_id) {
-            $runId = [string]$keyMetadata.run_id
-        }
+        if ($keyMetadata.run_id -ne $runId) { throw "Encryption metadata belongs to another scenario." }
     }
 
-    $encryptedFiles = if ($keyMetadata -and $keyMetadata.encrypted_files) { @($keyMetadata.encrypted_files) } else { @() }
+    $encryptedFiles = @($keyMetadata.encrypted_files | Where-Object { $_ })
     $firstFileEncryptedAt = $encryptedFiles |
         ForEach-Object { Convert-ToDateTimeOffsetOrNull $_.encrypted_at } |
         Where-Object { $null -ne $_ } |
@@ -2672,6 +2842,8 @@ function New-ControlledEncryptionPreventionReport {
         $_.eventType -eq "response_decision" -and
         ($null -eq $encryptionStartedAt -or ($eventAt -and $eventAt -ge $encryptionStartedAt.AddSeconds(-5))) -and
         $_.payload -and
+        ($_.payload.attribution.best_candidate.process_id -eq $workerProcessId -or
+            $_.payload.processId -eq $workerProcessId -or $_.payload.features.worker_process_id -eq $workerProcessId) -and
         (
             $_.payload.source -like "*FILE_ACTIVITY*" -or
             $_.payload.source -eq "CONTROLLED_ENCRYPTION_FAST_BLOCK" -or
@@ -2681,11 +2853,6 @@ function New-ControlledEncryptionPreventionReport {
     } | Sort-Object { Convert-ToDateTimeOffsetOrNull $_.timestamp })
     $firstWarn = $decisionEvents | Where-Object { $_.payload.decision -eq "warn" } | Select-Object -First 1
     $firstBlock = $decisionEvents | Where-Object { $_.payload.decision -eq "block" } | Select-Object -First 1
-    $firstDetection = @($firstWarn, $firstBlock) |
-        Where-Object { $null -ne $_ } |
-        Sort-Object { Convert-ToDateTimeOffsetOrNull $_.timestamp } |
-        Select-Object -First 1
-    $firstDetectionAt = if ($firstDetection) { Convert-ToDateTimeOffsetOrNull $firstDetection.timestamp } else { $null }
     $firstWarnAt = if ($firstWarn) { Convert-ToDateTimeOffsetOrNull $firstWarn.timestamp } else { $null }
     $firstBlockAt = if ($firstBlock) { Convert-ToDateTimeOffsetOrNull $firstBlock.timestamp } else { $null }
     $blockDecisionSource = if ($firstBlock -and $firstBlock.payload.decision_source) {
@@ -2714,6 +2881,9 @@ function New-ControlledEncryptionPreventionReport {
         )
     } | Sort-Object { Convert-ToDateTimeOffsetOrNull $_.timestamp })
     $silradDecisions = if ($silradPredictionDecisions.Count -gt 0) { $silradPredictionDecisions } else { $silradResponseDecisions }
+    $silradDecisions = @($silradDecisions | Where-Object {
+        $_.payload.process_id -eq $workerProcessId -or $_.payload.processId -eq $workerProcessId
+    })
     $silradBlock = $silradDecisions | Where-Object { $_.payload.ml_decision -eq "block" } | Select-Object -First 1
     $silradBlockAt = if ($silradBlock) { Convert-ToDateTimeOffsetOrNull $silradBlock.timestamp } else { $null }
     $silradProbabilities = @($silradDecisions | ForEach-Object {
@@ -2722,12 +2892,12 @@ function New-ControlledEncryptionPreventionReport {
     })
     $silradUniqueProbabilities = @($silradProbabilities | ForEach-Object { [math]::Round([double]$_, 6) } | Sort-Object -Unique)
     $silradSafeworkerDecisions = @($silradDecisions | Where-Object {
-        Test-ContainsSafeworker $_.payload.image -or
-        Test-ContainsSafeworker $_.payload.commandLine -or
-        Test-ContainsSafeworker $_.payload.parentImage -or
-        Test-ContainsSafeworker $_.payload.parentCommandLine -or
-        Test-ContainsSafeworker $_.payload.process_name -or
-        Test-ContainsSafeworker $_.payload.parent_process_name
+        (Test-ContainsSafeworker $_.payload.image) -or
+        (Test-ContainsSafeworker $_.payload.commandLine) -or
+        (Test-ContainsSafeworker $_.payload.parentImage) -or
+        (Test-ContainsSafeworker $_.payload.parentCommandLine) -or
+        (Test-ContainsSafeworker $_.payload.process_name) -or
+        (Test-ContainsSafeworker $_.payload.parent_process_name)
     })
     $silradSafeworkerProbabilities = @($silradSafeworkerDecisions | ForEach-Object {
         if ($null -ne $_.payload.ml_probability) { [double]$_.payload.ml_probability }
@@ -2736,15 +2906,15 @@ function New-ControlledEncryptionPreventionReport {
     $silradSafeworkerBlock = $silradSafeworkerDecisions | Where-Object { $_.payload.ml_decision -eq "block" } | Select-Object -First 1
     $coverageSysmonEvents = @($events | Where-Object { $_.eventType -eq "sysmon_event" -and $_.payload -and $_.payload.sysmon })
     $coverageSafeworkerEvents = @($coverageSysmonEvents | Where-Object {
-        Test-ContainsSafeworker $_.payload.sysmon.image -or
-        Test-ContainsSafeworker $_.payload.sysmon.commandLine -or
-        Test-ContainsSafeworker $_.payload.sysmon.parentImage -or
-        Test-ContainsSafeworker $_.payload.sysmon.parentCommandLine
+        (Test-ContainsSafeworker $_.payload.sysmon.image) -or
+        (Test-ContainsSafeworker $_.payload.sysmon.commandLine) -or
+        (Test-ContainsSafeworker $_.payload.sysmon.parentImage) -or
+        (Test-ContainsSafeworker $_.payload.sysmon.parentCommandLine)
     })
     $coverageTestDirectoryEvents = @($coverageSysmonEvents | Where-Object {
-        Test-UnderTestDirectory $_.payload.sysmon.targetObject -or
-        Test-UnderTestDirectory $_.payload.sysmon.image -or
-        Test-UnderTestDirectory $_.payload.sysmon.commandLine
+        (Test-UnderTestDirectory $_.payload.sysmon.targetObject) -or
+        (Test-UnderTestDirectory $_.payload.sysmon.image) -or
+        (Test-UnderTestDirectory $_.payload.sysmon.commandLine)
     })
     $silradDecisionMode = if ([string]::Equals($activeProfile, "ControlledEncryptionDemo", [StringComparison]::OrdinalIgnoreCase)) {
         "MlAdvisory"
@@ -2752,17 +2922,26 @@ function New-ControlledEncryptionPreventionReport {
         "ReportingOnly"
     }
     $processWindowAggregationConfig = Get-SilradAggregationConfig
-    $processWindowSummary = Get-SilradProcessWindowSummary
+    if (-not $workerProcessId -or $state.measurement_id -ne $measurementId -or $restore.run_id -ne $runId -or
+        ($restore.measurement_id -and $restore.measurement_id -ne $measurementId)) {
+        throw "The worker or restore report cannot be linked to this measurement."
+    }
+    $processWindowSummary = Get-SilradProcessWindowSummary -WorkerProcessId $workerProcessId
     $processWindowBlock = $processWindowSummary.first_block
     $processWindowBlockAt = $processWindowSummary.first_block_at
 
+    # Use the earliest confirmed signal across the worker's two decision paths.
+    $windowWarnAt = Convert-ToDateTimeOffsetOrNull $processWindowSummary.first_warn.timestamp
+    if ($windowWarnAt -and (-not $firstWarnAt -or $windowWarnAt -lt $firstWarnAt)) { $firstWarnAt = $windowWarnAt }
+    if ($processWindowBlockAt -and (-not $firstBlockAt -or $processWindowBlockAt -lt $firstBlockAt)) {
+        $firstBlockAt = $processWindowBlockAt
+        $blockDecisionSource = "SILRAD_PROCESS_WINDOW_AGGREGATION"
+    }
+    $firstDetectionAt = @($firstWarnAt, $firstBlockAt) | Where-Object { $_ } | Sort-Object | Select-Object -First 1
     $workerActions = @($actions | Where-Object {
         $actionAt = Convert-ToDateTimeOffsetOrNull $_.timestamp
         $inCurrentRun = $null -eq $encryptionStartedAt -or ($actionAt -and $actionAt -ge $encryptionStartedAt.AddSeconds(-5))
-        $inCurrentRun -and (
-        ($null -ne $workerProcessId -and $_.target_process_id -eq $workerProcessId) -or
-        $_.target_process_name -eq "RansomwareDefense.SafeWorker"
-        )
+        $inCurrentRun -and $_.target_process_id -eq $workerProcessId
     } | Sort-Object { Convert-ToDateTimeOffsetOrNull $_.timestamp })
     $aggregateWorkerActions = @($workerActions | Where-Object {
         [string]::Equals([string]$_.source, "SILRAD_PROCESS_WINDOW_AGGREGATION", [System.StringComparison]::OrdinalIgnoreCase) -or
@@ -2770,10 +2949,10 @@ function New-ControlledEncryptionPreventionReport {
     })
     $aggregateResponseAction = $aggregateWorkerActions | Select-Object -First 1
     $aggregateResponseActionAt = if ($aggregateResponseAction) { Convert-ToDateTimeOffsetOrNull $aggregateResponseAction.timestamp } else { $null }
-    $aggregateSuccessfulAction = $aggregateWorkerActions | Where-Object { $_.real_action_result -eq "controlled_test_process_terminated" } | Select-Object -First 1
+    $aggregateSuccessfulAction = $aggregateWorkerActions | Where-Object { Test-ConfirmedWorkerTermination $_ } | Select-Object -First 1
     $responseAction = $workerActions | Select-Object -First 1
     $responseActionAt = if ($responseAction) { Convert-ToDateTimeOffsetOrNull $responseAction.timestamp } else { $null }
-    $successfulAction = $workerActions | Where-Object { $_.real_action_result -eq "controlled_test_process_terminated" } | Select-Object -First 1
+    $successfulAction = $workerActions | Where-Object { Test-ConfirmedWorkerTermination $_ } | Select-Object -First 1
     $workerTerminatedAt = if ($successfulAction) { Convert-ToDateTimeOffsetOrNull $successfulAction.timestamp } else { $null }
     $deniedTerminations = @($workerActions | Where-Object { $_.termination_allowed -eq $false }).Count
 
@@ -2783,7 +2962,7 @@ function New-ControlledEncryptionPreventionReport {
             $encryptedAt -and $encryptedAt -le $firstDetectionAt
         }).Count
     } else {
-        $encryptedFiles.Count
+        $null
     }
     $filesBeforeWarn = if ($firstWarnAt) {
         @($encryptedFiles | Where-Object {
@@ -2799,7 +2978,7 @@ function New-ControlledEncryptionPreventionReport {
             $encryptedAt -and $encryptedAt -le $firstBlockAt
         }).Count
     } else {
-        $encryptedFiles.Count
+        $null
     }
     $filesBeforeSilradBlock = if ($silradBlockAt) {
         @($encryptedFiles | Where-Object {
@@ -2856,8 +3035,8 @@ function New-ControlledEncryptionPreventionReport {
     } else {
         $null
     }
-    $detectionLatencyMs = if ($null -ne $firstBlockLatencyMs) {
-        $firstBlockLatencyMs
+    $detectionLatencyMs = if ($firstFileEncryptedAt -and $firstDetectionAt) {
+        [int64]($firstDetectionAt - $firstFileEncryptedAt).TotalMilliseconds
     } else {
         $null
     }
@@ -2875,7 +3054,7 @@ function New-ControlledEncryptionPreventionReport {
     } else {
         $null
     }
-    $preventionTargetMet = $filesBeforeTermination -le $preventionTargetFilesBeforeTermination
+    $preventionTargetMet = $controlledTerminationSuccessful -and $filesBeforeTermination -le $preventionTargetFilesBeforeTermination
     $effectiveFinalDecisionSource = if ($aggregateActionSuccessful) {
         "SILRAD_PROCESS_WINDOW_AGGREGATION"
     } elseif ($blockDecisionSource) {
@@ -3004,6 +3183,9 @@ function New-ControlledEncryptionPreventionReport {
         silrad_using_mock_model = @($silradDecisions | Where-Object { $_.payload.silrad_using_mock_model -eq $true -or $_.payload.source -eq "MOCK_SCORER" }).Count -gt 0
         silrad_probability_constant_warning = $silradProbabilities.Count -gt 1 -and $silradUniqueProbabilities.Count -eq 1
         total_safeworker_ml_decisions = $silradSafeworkerDecisions.Count
+        safeworker_ml_allow_count = @($silradSafeworkerDecisions | Where-Object { $_.payload.ml_decision -eq "allow" }).Count
+        safeworker_ml_warn_count = @($silradSafeworkerDecisions | Where-Object { $_.payload.ml_decision -eq "warn" }).Count
+        safeworker_ml_block_count = @($silradSafeworkerDecisions | Where-Object { $_.payload.ml_decision -eq "block" }).Count
         max_safeworker_ml_probability = if ($silradSafeworkerProbabilities.Count -gt 0) { ($silradSafeworkerProbabilities | Measure-Object -Maximum).Maximum } else { 0 }
         safeworker_ml_block_observed = $null -ne $silradSafeworkerBlock
         sysmon_event_coverage_summary = [ordered]@{
@@ -3111,8 +3293,8 @@ if (-not [string]::Equals($Profile, $activeProfile, [StringComparison]::OrdinalI
     Write-Warning "Requested profile '$Profile' differs from active appsettings profile '$activeProfile'. The script will not change profiles automatically."
 }
 
-$isIsolatedLabEnforcedProfile = [string]::Equals($activeProfile, "IsolatedLabEnforced", [StringComparison]::OrdinalIgnoreCase)
-$isIsolatedLabObserveOnlyProfile = [string]::Equals($activeProfile, "IsolatedLabObserveOnly", [StringComparison]::OrdinalIgnoreCase)
+$isIsolatedLabEnforcedProfile = $activeProfile -in @("IsolatedLabEnforced", "SilradProcessEventsEnforced")
+$isIsolatedLabObserveOnlyProfile = $activeProfile -in @("IsolatedLabObserveOnly", "SilradProcessEvents")
 if ($isIsolatedLabEnforcedProfile -or $isIsolatedLabObserveOnlyProfile) {
     Write-Warning "IsolatedLabEnforced/ObserveOnly is a full-machine lab-only profile. Do not use on production systems."
 }
@@ -3121,7 +3303,7 @@ if (-not $dryRun -and
     -not [string]::Equals($activeProfile, "ControlledTerminationDemo", [StringComparison]::OrdinalIgnoreCase) -and
     -not [string]::Equals($activeProfile, "ControlledEncryptionDemo", [StringComparison]::OrdinalIgnoreCase) -and
     -not $isIsolatedLabEnforcedProfile) {
-    throw "DryRun=false is only allowed for ControlledTerminationDemo, ControlledEncryptionDemo, or IsolatedLabEnforced measurements."
+    throw "DryRun=false is only allowed for ControlledTerminationDemo, ControlledEncryptionDemo, IsolatedLabEnforced, or SilradProcessEventsEnforced measurements."
 }
 
 $measurementId = New-SafeMeasurementId -MeasurementName $MeasurementName -MeasurementType $MeasurementType -ActiveProfile $Profile
@@ -3160,8 +3342,19 @@ try {
         }
     }
 
+    if ($env:RANSOMWARE_DEFENSE_CONTROLLER_RUN -eq '1' -and
+        ($RunSafeTests -or $RunHoldoutCollection -or $RunControlledTerminationDemo -or $RunControlledEncryptionPrevention -or $RunAdvancedRansomwareLikeSimulation)) {
+        Invoke-Step "initialize_test_directory" {
+            dotnet run --project $simulatorProject -- init-test-directory
+            if ($LASTEXITCODE -ne 0) { throw "A mérés tesztkönyvtára nem készíthető elő: $targetDirectory" }
+        }
+    }
+
     Invoke-Step "agent_check" {
         $detections = @(Get-AgentProcessDetections)
+        if ($RequireNewAgent -and $detections.Count -gt 0) {
+            throw "Stop the running Agent before starting an isolated measurement; existing agents cannot be reused."
+        }
         if ($detections.Count -gt 1) {
             Write-Warning "Multiple agent processes detected. Stop duplicates before running measurement."
         }
@@ -3183,9 +3376,17 @@ try {
     }
     Save-MeasurementMetadata -Status "running" | Out-Null
 
+    if ($ObservationSeconds -gt 0) {
+        Invoke-Step "timed_observation" {
+            Set-MeasurementProgress measurement 'Események megfigyelése' -DurationSeconds $ObservationSeconds
+            Start-Sleep -Seconds $ObservationSeconds
+        }
+    }
+
     if ($RunSafeTests -and -not $RunControlledEncryptionPrevention) {
         Invoke-Step "safe_tests" {
             & (Join-Path $PSScriptRoot "run_safe_tests.ps1") `
+                -ExportReports $false `
                 -CleanLogs $false `
                 -Repetitions $Repetitions `
                 -MeasurementName $MeasurementName `
@@ -3216,6 +3417,21 @@ try {
         }
     }
 
+    if ($RequireNewAgent -and $RunHoldoutCollection) {
+        Set-MeasurementProgress measurement 'A holdout végleges sorainak ellenőrzése'
+        Stop-StartedMeasurementAgent
+        if (-not $script:agentStoppedByScript) { throw "Holdout collection did not finish." }
+        $summaryPath = Join-Path $logsDirectory "holdout/holdout_collection_summary.json"
+        $summary = Read-JsonFile $summaryPath
+        $csv = Join-Path $logsDirectory "holdout/file_activity_holdout.csv"
+        $summary.rows_after = @(Import-Csv -LiteralPath $csv).Count
+        $summary.rows_added = $summary.rows_after - [int]$summary.rows_before
+        if ($summary.rows_added -le 0) { throw "The final holdout contains no new rows." }
+        Set-ObjectProperty $summary "measurement_id" $measurementId
+        Set-ObjectProperty $summary "holdout_sha256" (Get-FileHash -LiteralPath $csv -Algorithm SHA256).Hash.ToLowerInvariant()
+        $summary.generated_at = (Get-Date).ToUniversalTime().ToString("o")
+        $summary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
+    }
     if ($RunHoldoutEvaluation) {
         Invoke-Step "holdout_evaluation" {
             & (Join-Path $PSScriptRoot "evaluate_file_activity_holdout.ps1")
@@ -3228,6 +3444,21 @@ try {
             )
             if (-not ($holdoutReportCandidates | Where-Object { Test-Path -LiteralPath (Join-Path $repoRoot $_) } | Select-Object -First 1)) {
                 throw "Holdout evaluation report was not created."
+            }
+            foreach ($candidate in $holdoutReportCandidates) {
+                $path = Join-Path $repoRoot $candidate
+                if (-not (Test-Path -LiteralPath $path)) { continue }
+                $report = Read-JsonFile $path
+                $report | Add-Member -NotePropertyName "measurement_id" -NotePropertyValue $measurementId -Force
+                $report | Add-Member -NotePropertyName "active_profile" -NotePropertyValue $activeProfile -Force
+                $csv = Join-Path $logsDirectory "holdout/file_activity_holdout.csv"
+                Set-ObjectProperty $report "holdout_sha256" (Get-FileHash -LiteralPath $csv -Algorithm SHA256).Hash.ToLowerInvariant()
+                if (-not (Test-Path -LiteralPath (Join-Path $repoRoot "logs/training/file_activity_training_windows.csv"))) {
+                    $report.train_holdout_run_id_overlap_count = $null
+                    $report.possible_holdout_leakage_warning = "Training reference is unavailable; train/holdout separation is unverified."
+                    $report.notes = "Evaluation of selected safe simulator data; separation from training data is not verified."
+                }
+                $report | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $path -Encoding UTF8
             }
         }
     }
@@ -3246,30 +3477,21 @@ try {
                 throw "controlled-termination-demo scenario failed."
             }
 
-            & (Join-Path $PSScriptRoot "export_controlled_termination_report.ps1")
-            if ($LASTEXITCODE -ne 0) {
-                throw "export_controlled_termination_report.ps1 failed."
-            }
-            Test-ReportExists "logs\controlled_termination_report.json"
         }
     }
 
     if ($RunAdvancedRansomwareLikeSimulation) {
         Invoke-Step "advanced_ransomware_like_simulation" {
-            if (-not ([string]::Equals($Profile, "ControlledEncryptionDemo", [StringComparison]::OrdinalIgnoreCase) -or
-                    [string]::Equals($Profile, "IsolatedLabEnforced", [StringComparison]::OrdinalIgnoreCase) -or
-                    [string]::Equals($Profile, "IsolatedLabObserveOnly", [StringComparison]::OrdinalIgnoreCase))) {
+            if ($Profile -notin @("ControlledEncryptionDemo", "IsolatedLabEnforced", "IsolatedLabObserveOnly", "SilradProcessEvents", "SilradProcessEventsEnforced")) {
                 throw "RunAdvancedRansomwareLikeSimulation requires -Profile ControlledEncryptionDemo, IsolatedLabEnforced, or IsolatedLabObserveOnly."
             }
-            if (-not ([string]::Equals($activeProfile, "ControlledEncryptionDemo", [StringComparison]::OrdinalIgnoreCase) -or
-                    [string]::Equals($activeProfile, "IsolatedLabEnforced", [StringComparison]::OrdinalIgnoreCase) -or
-                    [string]::Equals($activeProfile, "IsolatedLabObserveOnly", [StringComparison]::OrdinalIgnoreCase))) {
+            if ($activeProfile -notin @("ControlledEncryptionDemo", "IsolatedLabEnforced", "IsolatedLabObserveOnly", "SilradProcessEvents", "SilradProcessEventsEnforced")) {
                 throw "Active appsettings profile must be ControlledEncryptionDemo, IsolatedLabEnforced, or IsolatedLabObserveOnly before running the advanced simulator."
             }
 
-            dotnet run --project $simulatorProject -- init-test-directory
-            if ($LASTEXITCODE -ne 0) {
-                throw "init-test-directory scenario failed."
+            if ($env:RANSOMWARE_DEFENSE_CONTROLLER_RUN -ne '1') {
+                dotnet run --project $simulatorProject -- init-test-directory
+                if ($LASTEXITCODE -ne 0) { throw "init-test-directory scenario failed." }
             }
 
             dotnet run --project $simulatorProject -- advanced-ransomware-like --delay-ms $AdvancedSimulationWorkerDelayMs --file-count $AdvancedSimulationFileCount
@@ -3293,9 +3515,9 @@ try {
                 throw "Active appsettings profile must be ControlledEncryptionDemo before running controlled encryption prevention."
             }
 
-            dotnet run --project $simulatorProject -- init-test-directory
-            if ($LASTEXITCODE -ne 0) {
-                throw "init-test-directory scenario failed."
+            if ($env:RANSOMWARE_DEFENSE_CONTROLLER_RUN -ne '1') {
+                dotnet run --project $simulatorProject -- init-test-directory
+                if ($LASTEXITCODE -ne 0) { throw "init-test-directory scenario failed." }
             }
 
             $controlledScenarioStartedAt = Get-Date
@@ -3307,6 +3529,7 @@ try {
             }
 
             $restoreStartedAt = Get-Date
+            Set-MeasurementProgress measurement 'Tesztfájlok visszaállítása'
             dotnet run --project $simulatorProject -- controlled-real-encryption-restore
             $script:restoreDurationSeconds = [math]::Round(((Get-Date) - $restoreStartedAt).TotalSeconds, 3)
             Write-DurationIfSlow -Label "Restore" -DurationSeconds $script:restoreDurationSeconds
@@ -3329,6 +3552,21 @@ try {
         }
     }
 
+    if ($RequireNewAgent) {
+        # Freeze the controller's owned producer before reading its reports.
+        # No later run can contribute events while the export is being built.
+        Set-MeasurementProgress drain 'Függő események feldolgozása és a naplók mentése'
+        Stop-StartedMeasurementAgent
+        if (-not $script:agentStoppedByScript) { throw "Agent could not be stopped before export." }
+    }
+
+    if ($RunControlledTerminationDemo) {
+        Invoke-Step "controlled_termination_report" {
+            & (Join-Path $PSScriptRoot "export_controlled_termination_report.ps1")
+            Test-ReportExists "logs\controlled_termination_report.json"
+        }
+    }
+
     Invoke-Step "silrad_ml_decision_report" {
         New-SilradMlDecisionReport | Out-Null
         Test-ReportExists "logs\silrad_ml_decision_report.json"
@@ -3344,7 +3582,7 @@ try {
             [string]::Equals($activeProfile, "IsolatedLabObserveOnly", [StringComparison]::OrdinalIgnoreCase)) {
             New-IsolatedLabEnforcementReport | Out-Null
         }
-        Test-ReportExists "logs\silrad_process_window_report.json"
+        if ($settings.Model.InputRepresentation -notlike "silrad_process_events_*") { Test-ReportExists "logs\silrad_process_window_report.json" }
     }
 
     Invoke-Step "sysmon_event_coverage_report" {
@@ -3387,6 +3625,7 @@ try {
     $measurementFinalStatus = "completed"
     Save-MeasurementMetadata -Status "completed" -FinishedAt $preExportFinishedAt | Out-Null
     $runArchiveCopyStartedAt = Get-Date
+    Set-MeasurementProgress export 'Mérési archívum összeállítása'
     Copy-CurrentMeasurementReportsToRunArchive -RunArchiveDirectory $runArchiveDirectory -IncludeJsonl $true
     if ($RunAdvancedRansomwareLikeSimulation) {
         Update-TestEvaluationReportWithAggregateReports -Directory $runArchiveDirectory | Out-Null
@@ -3434,7 +3673,7 @@ try {
         Update-TestEvaluationReportWithAggregateReports -Directory $runArchiveDirectory | Out-Null
     }
 
-    if ($ExportDashboard) {
+    if ($ExportDashboard -and -not $ExportThesisPackage) {
         if ($ExportRootReports) {
             Invoke-Step "export_dashboard_root" {
                 $dashboardStepStartedAt = Get-Date
@@ -3522,14 +3761,10 @@ try {
         -PostRestoreReportPreparationSeconds $postRestoreReportPreparationSeconds `
         -DuplicatedExportSkipped $duplicatedExportSkipped
 
-    $finishedAt = (Get-Date).ToUniversalTime().ToString("o")
-    $measurementFinishedAt = $finishedAt
-    $measurementFinalStatus = "completed"
-    $metadata = Save-MeasurementMetadata -Status "completed" -FinishedAt $finishedAt
-    Copy-CurrentMeasurementReportsToRunArchive -RunArchiveDirectory $runArchiveDirectory -IncludeJsonl $false
-    if ($RunAdvancedRansomwareLikeSimulation) {
-        Update-TestEvaluationReportWithAggregateReports -Directory $runArchiveDirectory | Out-Null
-    }
+    # Metadata was frozen before export. Updating it here invalidates hashes and
+    # makes the HTML disagree with the final measurement duration.
+    $finishedAt = $measurementFinishedAt
+    $metadata = Read-JsonFile (Join-Path $runArchiveDirectory "run_metadata.json")
 
     if ($OpenDashboard) {
         $dashboardToOpen = if (Test-Path -LiteralPath $runArchiveDashboardPath) { $runArchiveDashboardPath } else { $dashboardPath }
@@ -3608,5 +3843,7 @@ try {
     if ([string]::IsNullOrWhiteSpace($measurementFinishedAt)) {
         $measurementFinishedAt = (Get-Date).ToUniversalTime().ToString("o")
     }
-    Save-MeasurementMetadata -Status $measurementFinalStatus -FinishedAt $measurementFinishedAt | Out-Null
+    if ($measurementFinalStatus -ne "completed") {
+        Save-MeasurementMetadata -Status $measurementFinalStatus -FinishedAt $measurementFinishedAt | Out-Null
+    }
 }

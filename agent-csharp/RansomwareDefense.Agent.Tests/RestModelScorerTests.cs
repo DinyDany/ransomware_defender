@@ -33,7 +33,7 @@ public sealed class RestModelScorerTests
     }
 
     [Fact]
-    public void ScoreSysmonFeatures_FallsBackWithSysmonSource_WhenApiIsUnavailable()
+    public void ScoreSysmonFeatures_ReportsUnavailableWithoutMock_WhenApiIsUnavailable()
     {
         var scorer = new RestModelScorer(
             Options.Create(new AgentOptions
@@ -54,7 +54,12 @@ public sealed class RestModelScorerTests
 
         Assert.Equal(0.1, score.RiskScore);
         Assert.Equal("allow", score.SuggestedDecision);
-        Assert.Equal("MOCK_SCORER", score.Source);
-        Assert.Equal("MOCK_SCORER", score.DecisionSource);
+        Assert.Equal("SILRAD_REST_UNAVAILABLE", score.Source);
+        Assert.Equal("SILRAD_REST_UNAVAILABLE", score.DecisionSource);
+        Assert.Equal("REST_UNAVAILABLE", score.ModelScorer);
+        Assert.False(score.SilradModelLoaded);
+        Assert.False(score.SilradUsingMockModel);
+        Assert.Null(score.RansomwareProbability);
+        Assert.Null(score.Threshold);
     }
 }

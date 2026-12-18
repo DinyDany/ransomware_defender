@@ -2,6 +2,7 @@ using System.Diagnostics.Eventing.Reader;
 using System.Globalization;
 using System.Runtime.Versioning;
 using System.Xml.Linq;
+using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -24,11 +25,18 @@ public sealed class SysmonEventMonitor(
     IModelScorer modelScorer,
     ResponsePolicy responsePolicy,
     SilradProcessWindowAggregator silradProcessWindowAggregator,
+    SilradProcessEventDetector processEventDetector,
+    ProcessEventMonitoringStatus processEventStatus,
     RansomwareDefense.Agent.Alerts.AlertService alertService,
-    ILogger<SysmonEventMonitor> logger) : BackgroundService
+    ILogger<SysmonEventMonitor> logger,
+    MonitoringRuntimeStatus? runtimeStatus = null) : BackgroundService
 {
     private readonly AgentOptions _options = options.Value;
     private EventLogWatcher? _watcher;
+    private int _isStopping;
+    private readonly object _queueSync = new();
+    private readonly Channel<(EventRecord Record, DateTimeOffset Received)> _processEventQueue = Channel.CreateBounded<(EventRecord, DateTimeOffset)>(
+        new BoundedChannelOptions(16384) { SingleReader = false, FullMode = BoundedChannelFullMode.Wait });
 
     public static bool TryCheckLogAvailability(string logName, out string? reason)
     {
@@ -72,6 +80,7 @@ public sealed class SysmonEventMonitor(
             _watcher = new EventLogWatcher(query);
             _watcher.EventRecordWritten += OnEventRecordWritten;
             _watcher.Enabled = true;
+            if (runtimeStatus is not null) runtimeStatus.SysmonListening = true;
 
             logger.LogInformation(
                 "Sysmon event monitor started for log {LogName}; SILRAD scored event codes: {EventCodes}.",
@@ -81,7 +90,11 @@ public sealed class SysmonEventMonitor(
                 "sysmon_monitor_started",
                 new { logName = _options.SysmonLogName, silrad_scored_event_codes = scoredEventIds },
                 stoppingToken);
-            await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken);
+            using var registration = stoppingToken.Register(StopAcquisition);
+            // Sequence models retain strict arrival order; legacy event scores
+            // use bounded concurrency instead of untracked callback tasks.
+            var workers = _options.Model.IsProcessEventModel ? 1 : Math.Clamp(_options.SilradModel.Rest.MaxConcurrentPredictions, 1, 8);
+            await Task.WhenAll(Enumerable.Range(0, workers).Select(_ => ConsumeAsync()));
         }
         catch (OperationCanceledException)
         {
@@ -89,6 +102,8 @@ public sealed class SysmonEventMonitor(
         }
         catch (Exception exception) when (exception is EventLogNotFoundException or EventLogException or UnauthorizedAccessException)
         {
+            runtimeStatus?.Fail("Sysmon monitoring is unavailable: " + exception.Message);
+            if (_options.Model.IsProcessEventModel) processEventStatus.MarkFailure(exception.Message);
             logger.LogWarning(
                 exception,
                 "Sysmon log '{LogName}' is not available. The agent will continue without Sysmon monitoring.",
@@ -100,6 +115,8 @@ public sealed class SysmonEventMonitor(
         }
         finally
         {
+            StopAcquisition();
+            while (_processEventQueue.Reader.TryRead(out var pending)) { pending.Record.Dispose(); runtimeStatus?.Dropped("sysmon"); }
             try
             {
                 await silradProcessWindowAggregator.FlushAllWindowsAsync(
@@ -111,18 +128,21 @@ public sealed class SysmonEventMonitor(
                 logger.LogWarning(exception, "Failed to flush SILRAD process/window aggregation state during shutdown.");
             }
 
-            if (_watcher is not null)
-            {
-                _watcher.EventRecordWritten -= OnEventRecordWritten;
-                _watcher.Dispose();
-            }
         }
     }
 
     private void OnEventRecordWritten(object? sender, EventRecordWrittenEventArgs args)
     {
+        if (Volatile.Read(ref _isStopping) != 0) { args.EventRecord?.Dispose(); return; }
         if (args.EventException is not null)
         {
+            if (runtimeStatus is not null) runtimeStatus.SysmonListening = false;
+            runtimeStatus?.Fail("Sysmon event watcher failed: " + args.EventException.Message);
+            if (_options.Model.IsProcessEventModel)
+            {
+                processEventStatus.MarkFailure(args.EventException.Message);
+                _processEventQueue.Writer.TryComplete();
+            }
             logger.LogWarning(args.EventException, "Sysmon event watcher reported an error.");
             return;
         }
@@ -132,10 +152,63 @@ public sealed class SysmonEventMonitor(
             return;
         }
 
-        _ = HandleEventRecordAsync(args.EventRecord);
+        lock (_queueSync)
+        {
+            if (_isStopping != 0) { args.EventRecord.Dispose(); return; }
+            runtimeStatus?.Received("sysmon");
+            if (!_processEventQueue.Writer.TryWrite((args.EventRecord, DateTimeOffset.UtcNow)))
+            {
+                args.EventRecord.Dispose();
+                runtimeStatus?.Dropped("sysmon");
+                processEventStatus.MarkFailure("Sysmon process-event queue overflowed or stopped; restart monitoring before further decisions.");
+                _processEventQueue.Writer.TryComplete();
+                logger.LogError("Process event monitoring stopped because events could not be queued.");
+            }
+        }
     }
 
-    private async Task HandleEventRecordAsync(EventRecord eventRecord)
+    private async Task ConsumeAsync()
+    {
+        await foreach (var pending in _processEventQueue.Reader.ReadAllAsync())
+        {
+            try
+            {
+                if (_options.Model.IsProcessEventModel && processEventStatus.Failure is not null) pending.Record.Dispose();
+                else await HandleEventRecordAsync(pending.Record, CancellationToken.None);
+            }
+            finally { runtimeStatus?.Processed("sysmon", pending.Received); }
+        }
+    }
+
+    public void StopAcquisition()
+    {
+        if (runtimeStatus is not null) runtimeStatus.SysmonListening = false;
+        lock (_queueSync)
+        {
+            if (Interlocked.Exchange(ref _isStopping, 1) != 0) return;
+            _processEventQueue.Writer.TryComplete();
+        }
+        if (_watcher is not null)
+        {
+            _watcher.EventRecordWritten -= OnEventRecordWritten;
+            _watcher.Dispose();
+            _watcher = null;
+        }
+    }
+
+    public async Task DrainAsync(CancellationToken token)
+    {
+        StopAcquisition();
+        if (ExecuteTask is not null) await ExecuteTask.WaitAsync(token);
+    }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        StopAcquisition();
+        await base.StopAsync(cancellationToken);
+    }
+
+    private async Task HandleEventRecordAsync(EventRecord eventRecord, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -170,6 +243,14 @@ public sealed class SysmonEventMonitor(
                     return;
                 }
 
+                if (_options.Model.IsProcessEventModel)
+                {
+                    await eventLogger.EnqueueAsync("sysmon_event", new { sysmon = record, input_representation = _options.Model.InputRepresentation }, cancellationToken);
+                    if (_options.SilradModel.Enabled && string.Equals(_options.Model.Mode, "REST", StringComparison.OrdinalIgnoreCase))
+                        await processEventDetector.ObserveAsync(record, cancellationToken);
+                    return;
+                }
+
                 var features = featureMapper.Map(record);
                 await eventLogger.WriteAsync(
                     "sysmon_event",
@@ -190,6 +271,7 @@ public sealed class SysmonEventMonitor(
         }
         catch (Exception exception)
         {
+            runtimeStatus?.Fail("Sysmon event parsing or logging failed: " + exception.Message);
             logger.LogWarning(exception, "Failed to parse or log a Sysmon event.");
         }
     }
@@ -306,6 +388,7 @@ public sealed class SysmonEventMonitor(
         catch (Exception exception)
         {
             logger.LogWarning(exception, "Failed to score Sysmon event via REST model.");
+            runtimeStatus?.Fail("Sysmon model scoring failed: " + exception.Message);
             await eventLogger.WriteAsync(
                 "response_decision",
                 new
@@ -383,7 +466,7 @@ public sealed class SysmonEventMonitor(
             || ContainsSafeworker(record.ParentCommandLine);
     }
 
-    private static bool IsPriorityAggregateCandidate(SysmonEventRecord record)
+    private bool IsPriorityAggregateCandidate(SysmonEventRecord record)
     {
         return IsSafeworkerEvent(record)
             || IsUnderTestDirectory(record.TargetObject)
@@ -397,10 +480,9 @@ public sealed class SysmonEventMonitor(
             && value.Contains("RansomwareDefense.SafeWorker", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsUnderTestDirectory(string? value)
+    private bool IsUnderTestDirectory(string? value)
     {
-        return !string.IsNullOrWhiteSpace(value)
-            && value.Contains(@"C:\RansomwareDefenseTest", StringComparison.OrdinalIgnoreCase);
+        return MeasurementPath.ContainsTarget(value, _options.TargetDirectory);
     }
 
     private static SysmonEventRecord ParseSysmonEvent(EventRecord eventRecord)
@@ -451,13 +533,15 @@ public sealed class SysmonEventMonitor(
             Signed = Get(data, "Signed"),
             RuleName = Get(data, "RuleName"),
             Task = eventTypeName,
-            UtcTime = GetDateTimeOffset(data, "UtcTime") ?? DateTimeOffset.UtcNow
+            // A missing process creation time cannot be replaced with receipt time for identity checks.
+            UtcTime = GetDateTimeOffset(data, "UtcTime") ?? (eventId == 1 ? DateTimeOffset.MinValue : DateTimeOffset.UtcNow)
         };
     }
 
     public static int[] ResolveConfiguredScoredEventIds(AgentOptions options)
     {
-        IEnumerable<int> codes = options.SilradModel.ScoredEventCodes.Count > 0
+        IEnumerable<int> codes = options.Model.IsProcessEventModel ? ProcessEventSchema.For(options.Model).EventCodes
+            : options.SilradModel.ScoredEventCodes.Count > 0
             ? options.SilradModel.ScoredEventCodes
             : SilradModelOptions.DefaultScoredEventCodes;
         return codes
@@ -526,8 +610,12 @@ public sealed class SysmonEventMonitor(
 
     private static DateTimeOffset? GetDateTimeOffset(IReadOnlyDictionary<string, string> data, string key)
     {
-        return data.TryGetValue(key, out var value) && DateTimeOffset.TryParse(value, out var parsed) ? parsed : null;
+        return data.TryGetValue(key, out var value) ? ParseUtcTimestamp(value) : null;
     }
+
+    public static DateTimeOffset? ParseUtcTimestamp(string? value) => DateTimeOffset.TryParse(value,
+        CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed)
+        ? parsed : null;
 
     private static string EventTypeName(int eventId)
     {

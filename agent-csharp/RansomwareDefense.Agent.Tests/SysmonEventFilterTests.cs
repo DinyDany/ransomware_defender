@@ -6,6 +6,29 @@ namespace RansomwareDefense.Agent.Tests;
 
 public sealed class SysmonEventFilterTests
 {
+    [Theory]
+    [InlineData(1)]
+    [InlineData(10)]
+    public void Evaluate_SkipsOnlyTheRunningAgentAsSource(int eventCode)
+    {
+        var filter = new SysmonEventFilter(Options.Create(new AgentOptions()));
+        var agent = new SysmonEventRecord
+        {
+            EventCode = eventCode,
+            Image = @"C:\Program Files\dotnet\dotnet.exe",
+            ProcessId = Environment.ProcessId
+        };
+        var other = agent with
+        {
+            ProcessId = Environment.ProcessId + 1,
+            ParentProcessId = eventCode == 1 ? Environment.ProcessId : 0,
+            TargetProcessId = eventCode == 10 ? Environment.ProcessId : 0
+        };
+
+        Assert.False(filter.Evaluate(agent).ShouldEvaluate);
+        Assert.True(filter.Evaluate(other).ShouldEvaluate);
+    }
+
     [Fact]
     public void Evaluate_SkipsEvent_WhenImageStartsWithIgnoredPrefix()
     {

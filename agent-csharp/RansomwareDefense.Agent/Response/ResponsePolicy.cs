@@ -27,6 +27,11 @@ public sealed class ResponsePolicy(IOptions<AgentOptions> options)
                 "DryRun: would block suspicious activity; no process was stopped.",
             ResponseDecision.Block when string.Equals(
                 _options.Profile,
+                "SilradProcessEventsEnforced",
+                StringComparison.OrdinalIgnoreCase) =>
+                "Isolated lab ML block: response engine may stop a non-critical process after identity checks.",
+            ResponseDecision.Block when string.Equals(
+                _options.Profile,
                 "ControlledTerminationDemo",
                 StringComparison.OrdinalIgnoreCase) =>
                 "ControlledTerminationDemo: block decision reached; response engine may terminate only the SafeWorker test process.",

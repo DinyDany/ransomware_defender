@@ -1,4 +1,5 @@
 param(
+    [bool]$ExportReports = $true,
     [bool]$CleanLogs = $false,
     [int]$DelayBetweenScenariosSeconds = 2,
     [int]$Repetitions = 1,
@@ -8,9 +9,11 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "measurement_progress.ps1")
+. (Join-Path $PSScriptRoot "measurement_test_directory.ps1")
 
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
-$targetDirectory = "C:\RansomwareDefenseTest"
+$targetDirectory = Get-MeasurementTestDirectory -Workspace $repoRoot
 $logsDirectory = Join-Path $repoRoot "logs"
 $runsDirectory = Join-Path $logsDirectory "runs"
 . (Join-Path $PSScriptRoot "measurement_metadata.ps1")
@@ -50,13 +53,9 @@ Write-Host "Run archive: $runDirectory"
 Write-Host "Target directory: $targetDirectory"
 Write-Host "Safety notice: only SafeSimulator scenarios are executed; controlled-real-encryption uses real AES only on simulator-created test files with restore metadata. No malware, ransomware, persistence, privilege escalation, or general process termination is used."
 
-if (-not (Test-Path -LiteralPath $targetDirectory)) {
-    New-Item -ItemType Directory -Force -Path $targetDirectory | Out-Null
-}
-
-dotnet run --project $simulatorProject -- init-test-directory
-if ($LASTEXITCODE -ne 0) {
-    throw "SafeSimulator init-test-directory failed."
+if ($env:RANSOMWARE_DEFENSE_CONTROLLER_RUN -ne '1') {
+    dotnet run --project $simulatorProject -- init-test-directory
+    if ($LASTEXITCODE -ne 0) { throw "SafeSimulator init-test-directory failed." }
 }
 
 New-Item -ItemType Directory -Force -Path $logsDirectory | Out-Null
@@ -73,6 +72,7 @@ $measurementContext = [ordered]@{
 }
 $measurementContext | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $measurementContextPath -Encoding UTF8
 $runMetadata = Get-MeasurementMetadata `
+    -TargetDirectory $targetDirectory `
     -SourceDirectory $logsDirectory `
     -LogsDirectory $logsDirectory `
     -MeasurementName $measurementNameEffective `
@@ -120,6 +120,7 @@ if ($CleanLogs) {
 New-Item -ItemType Directory -Force -Path (Join-Path $logsDirectory "simulator_runs") | Out-Null
 New-Item -ItemType Directory -Force -Path $runDirectory | Out-Null
 
+$scenarioNumber = 0
 for ($iteration = 1; $iteration -le $Repetitions; $iteration++) {
     Write-Host ""
     Write-Host "Safe test iteration $iteration of $Repetitions"
@@ -127,11 +128,16 @@ for ($iteration = 1; $iteration -le $Repetitions; $iteration++) {
     foreach ($scenario in $scenarios) {
         Write-Host ""
         Write-Host "Running scenario: $scenario"
+        Set-MeasurementProgress measurement "$scenario · $iteration/$Repetitions. ismétlés" `
+            -Current $scenarioNumber -Total ($scenarios.Count * $Repetitions) -Unit 'teszteset'
         dotnet run --project $simulatorProject -- $scenario
 
         if ($LASTEXITCODE -ne 0) {
             throw "SafeSimulator scenario failed: $scenario"
         }
+        $scenarioNumber++
+        Set-MeasurementProgress measurement "$scenario befejeződött" `
+            -Current $scenarioNumber -Total ($scenarios.Count * $Repetitions) -Unit 'teszteset'
 
         if ($DelayBetweenScenariosSeconds -gt 0) {
             Start-Sleep -Seconds $DelayBetweenScenariosSeconds
@@ -139,10 +145,12 @@ for ($iteration = 1; $iteration -le $Repetitions; $iteration++) {
     }
 }
 
+if (-not $ExportReports) { return }
 $measurementFinishedAt = (Get-Date).ToUniversalTime().ToString("o")
 $measurementContext.finished_at = $measurementFinishedAt
 $measurementContext | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $measurementContextPath -Encoding UTF8
 $metadata = Get-MeasurementMetadata `
+    -TargetDirectory $targetDirectory `
     -SourceDirectory $logsDirectory `
     -LogsDirectory $logsDirectory `
     -MeasurementName $measurementNameEffective `
@@ -245,6 +253,7 @@ if (Test-Path -LiteralPath $encryptionTestSource) {
 }
 
 $metadata = Get-MeasurementMetadata `
+    -TargetDirectory $targetDirectory `
     -SourceDirectory $logsDirectory `
     -LogsDirectory $logsDirectory `
     -MeasurementName $measurementNameEffective `

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Hosting;
 using RansomwareDefense.Agent.Attribution;
 using RansomwareDefense.Agent.Configuration;
 using RansomwareDefense.Agent.Detection;
@@ -18,17 +19,35 @@ public static class AgentServiceRegistration
 {
     public static IServiceCollection AddRansomwareDefenseAgentServices(
         this IServiceCollection services,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        ControllerSession? session = null)
     {
         var options = configuration.Get<AgentOptions>() ?? new AgentOptions();
+        // The configuration binder appends to initialized lists. An explicit directory
+        // list must replace the C# defaults, especially for isolated measurements.
+        options.WatchDirectories = configuration.GetSection("WatchDirectories").Get<List<string>>()
+            ?? options.WatchDirectories;
+        options.MonitoringScope.ProtectedPaths = configuration.GetSection("MonitoringScope:ProtectedPaths").Get<List<string>>()
+            ?? options.MonitoringScope.ProtectedPaths;
         var profileValidation = new ProfileValidator().Validate(options);
+        if (session is not null)
+        {
+            session.Validate(options);
+            services.AddSingleton(session);
+            services.AddHostedService<ControllerStatusWriter>();
+        }
         services.AddSingleton<IOptions<AgentOptions>>(Options.Create(options));
         services.AddSingleton(profileValidation);
 
         services.AddSingleton<JsonEventLogger>();
+        services.AddSingleton<MonitoringRuntimeStatus>();
         services.AddSingleton<CsvFeatureLogger>();
         services.AddSingleton<FileActivityTrainingLogger>();
         services.AddSingleton<SlidingWindowAggregator>();
+        services.AddSingleton(new ProcessEventWindowBuilder(schema: ProcessEventSchema.For(options.Model)));
+        services.AddSingleton<ProcessEventMonitoringStatus>();
+        services.AddSingleton<IProcessEventModelClient, ProcessEventModelClient>();
+        services.AddSingleton<SilradProcessEventDetector>();
         services.AddSingleton<IAggregateEnforcementDispatcher, ImmediateAggregateEnforcementDispatcher>();
         services.AddSingleton<SilradProcessWindowAggregator>();
         services.AddSingleton<ProcessAttributionService>();
@@ -70,17 +89,24 @@ public static class AgentServiceRegistration
         services.AddHostedService(provider => provider.GetRequiredService<ModelScorerStartupLogger>());
         services.AddHostedService(provider => provider.GetRequiredService<HealthCheckService>());
         services.AddHostedService(provider => provider.GetRequiredService<DetectionReportService>());
-        services.AddHostedService<ProcessMonitor>();
+        services.Configure<HostOptions>(settings => settings.ShutdownTimeout = TimeSpan.FromSeconds(120));
+        services.AddSingleton<ProcessMonitor>();
+        services.AddHostedService(provider => provider.GetRequiredService<ProcessMonitor>());
         if (options.EnableFileActivityMonitor)
         {
-            services.AddHostedService<FileActivityMonitor>();
-            services.AddHostedService<WindowEvaluationService>();
+            services.AddSingleton<WindowEvaluationService>();
+            services.AddSingleton<FileActivityMonitor>();
+            services.AddHostedService(provider => provider.GetRequiredService<WindowEvaluationService>());
+            services.AddHostedService(provider => provider.GetRequiredService<FileActivityMonitor>());
         }
 
         if (options.EnableSysmonEventMonitor && OperatingSystem.IsWindows())
         {
-            services.AddHostedService<SysmonEventMonitor>();
+            services.AddSingleton<SysmonEventMonitor>();
+            services.AddHostedService(provider => OperatingSystem.IsWindows() ? provider.GetRequiredService<SysmonEventMonitor>() : throw new PlatformNotSupportedException());
         }
+
+        services.AddHostedService<MeasurementShutdownService>();
 
         return services;
     }

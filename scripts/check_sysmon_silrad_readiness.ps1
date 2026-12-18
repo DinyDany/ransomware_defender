@@ -10,6 +10,8 @@ Sysmon, download configuration, or change system-level Sysmon settings.
 param(
     [int]$LastMinutes = 60,
     [int]$MaxEvents = 5000,
+    [string]$StartedAt,
+    [string]$FinishedAt,
     [string]$OutputDirectory = ".\logs\sysmon_readiness",
     [switch]$OpenReport
 )
@@ -120,11 +122,12 @@ try {
 
 if ($sysmonLogAvailable) {
     try {
-        $startTime = (Get-Date).AddMinutes(-[Math]::Abs($LastMinutes))
+        $startTime = if ($StartedAt) { [DateTimeOffset]::Parse($StartedAt).LocalDateTime } else { (Get-Date).AddMinutes(-[Math]::Abs($LastMinutes)) }
         $filter = @{
             LogName = $logName
             StartTime = $startTime
         }
+        if ($FinishedAt) { $filter.EndTime = [DateTimeOffset]::Parse($FinishedAt).LocalDateTime }
         $events = @(Get-WinEvent -FilterHashtable $filter -MaxEvents $MaxEvents -ErrorAction Stop)
     } catch {
         $logError = $_.Exception.Message
@@ -170,8 +173,12 @@ $recommendations = Get-ReadinessRecommendations `
 $report = [ordered]@{
     generated_at = $generatedAt
     log_name = $logName
-    last_minutes = $LastMinutes
+    last_minutes = if ($StartedAt) { $null } else { $LastMinutes }
+    sample_scope = if ($StartedAt) { "measurement_time_window" } else { "environment_last_minutes" }
+    sample_started_at = if ($StartedAt) { $StartedAt } else { $null }
+    sample_finished_at = if ($FinishedAt) { $FinishedAt } else { $null }
     max_events = $MaxEvents
+    sample_limit_reached = $events.Count -ge $MaxEvents
     sysmon_installed_or_service_present = $sysmonServiceAvailable
     sysmon_log_available = $sysmonLogAvailable
     log_error = $logError

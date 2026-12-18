@@ -1,32 +1,32 @@
-# Measurement runner guide
+# Útmutató a mérések futtatásához
 
-## Purpose
+## A szkript célja
 
-`run_measurement.ps1` is a unified measurement campaign runner that connects:
+A `run_measurement.ps1` egyetlen mérési sorozatba fogja össze az alábbi lépéseket.
 
-- metadata initialization
-- safe simulator execution
-- holdout collection/evaluation
-- controlled termination demo
-- report export
-- dashboard export
-- thesis package export
+- A mérés metaadatainak előkészítése
+- A szimulátor biztonságos futtatása
+- Független tesztadatok (holdout) gyűjtése és kiértékelése
+- A folyamat ellenőrzött leállításának bemutatása
+- A jelentések exportálása
+- Az irányítópult exportálása
+- A szakdolgozati mérési csomag exportálása
 
-Use it when a measurement should be reproducible and traceable through a single `measurement_id`.
+Akkor használd, ha a mérést meg szeretnéd ismételni, és az összes lépést egyetlen `measurement_id` alapján szeretnéd visszakeresni.
 
-## Safety model
+## Biztonsági szabályok
 
-- In the `DemoSafe` profile, `DryRun=true` remains the expected default.
-- `ControlledTerminationDemo` permits controlled termination only for the `RansomwareDefense.SafeWorker` process.
-- `ControlledEncryptionDemo` permits controlled termination only for the `RansomwareDefense.SafeWorker` controlled encryption workload.
-- The project does not run real malware.
-- Controlled real encryption is used only as a bounded defensive test workload on simulator-created files in `C:\RansomwareDefenseTest`.
-- The project does not add destructive file operations.
-- The project does not perform general process termination.
+- A `DemoSafe` profilban a `DryRun=true` az elvárt alapbeállítás.
+- A `ControlledTerminationDemo` profil csak a `RansomwareDefense.SafeWorker` folyamat ellenőrzött leállítását engedélyezi.
+- A `ControlledEncryptionDemo` profilban csak az ellenőrzött titkosítást végző `RansomwareDefense.SafeWorker` folyamat állítható le.
+- A projekt nem futtat valódi kártevőt.
+- Valódi titkosításra kizárólag az ellenőrzött védelmi tesztben, a szimulátor által a `C:\RansomwareDefenseTest` mappában létrehozott fájlokon kerül sor.
+- A tesztek nem végeznek adatvesztést okozó fájlműveleteket.
+- A projekt nem állít le tetszőleges folyamatokat.
 
-## Prerequisites
+## Előfeltételek
 
-Python API startup for ML and holdout measurements:
+A gépi tanulási modellt vagy a független tesztadatokat használó mérések előtt indítsd el a Python API-t. A példákban szereplő projektútvonalat igazítsd a saját gépeden lévő mappához.
 
 ```powershell
 cd C:\Users\KomPhone\Documents\GitHub\ransomware_defender\ml-python
@@ -34,22 +34,22 @@ cd C:\Users\KomPhone\Documents\GitHub\ransomware_defender\ml-python
 python -m uvicorn src.inference_api:app --host 127.0.0.1 --port 8000
 ```
 
-Manual Agent startup:
+Az agentet kézzel is elindíthatod.
 
 ```powershell
 cd C:\Users\KomPhone\Documents\GitHub\ransomware_defender
 dotnet run --project .\agent-csharp\RansomwareDefense.Agent\RansomwareDefense.Agent.csproj
 ```
 
-Or start the Agent through the runner:
+Az indítást a mérést futtató szkriptre is bízhatod.
 
 ```powershell
 .\scripts\run_measurement.ps1 ... -StartAgent $true
 ```
 
-When `-StartAgent $true` is used, the runner starts the Agent only if one is not already detected. If an Agent is already running, the existing process is reused and left running. If the runner starts its own Agent instance, it stops that same process at the end of the measurement or during cleanup after failure/cancellation.
+A `-StartAgent $true` beállítással a szkript csak akkor indít új agentet, ha nem talál már futó példányt. A meglévő példányt felhasználja, és a mérés végén is futni hagyja. Ha maga indította el az agentet, akkor a mérés végén, illetve hiba vagy megszakítás esetén csak a saját példányát állítja le.
 
-## Basic DemoSafe measurement
+## Alapmérés a `DemoSafe` profillal
 
 ```powershell
 .\scripts\run_measurement.ps1 `
@@ -61,7 +61,7 @@ When `-StartAgent $true` is used, the runner starts the Agent only if one is not
   -OpenDashboard $true
 ```
 
-## Holdout validation measurement
+## Ellenőrző mérés független tesztadatokkal
 
 ```powershell
 .\scripts\run_measurement.ps1 `
@@ -74,13 +74,13 @@ When `-StartAgent $true` is used, the runner starts the Agent only if one is not
   -OpenDashboard $true
 ```
 
-This measurement requires the Python API and the Agent. The holdout CSV is written to:
+Ehhez a méréshez a Python API-nak és az agentnek is futnia kell. A független tesztadatok az alábbi CSV-fájlba kerülnek.
 
 ```text
 logs\holdout\file_activity_holdout.csv
 ```
 
-## Controlled termination demo
+## A folyamat ellenőrzött leállításának bemutatása
 
 ```powershell
 .\scripts\run_measurement.ps1 `
@@ -91,19 +91,19 @@ logs\holdout\file_activity_holdout.csv
   -OpenDashboard $true
 ```
 
-This mode is valid only with the `ControlledTerminationDemo` profile. It can terminate only the `RansomwareDefense.SafeWorker` process. The `DemoSafe` profile must not be used for real process termination.
+Ez az üzemmód kizárólag a `ControlledTerminationDemo` profillal használható. Csak a `RansomwareDefense.SafeWorker` folyamat állítható le. A `DemoSafe` profilt tilos tényleges folyamatleállításra használni.
 
-## Controlled encryption prevention
+## A titkosítás megakadályozásának ellenőrzött mérése
 
-Before switching to this profile, stop all Agent and SafeWorker processes. The measurement runner checks the active profile but does not switch profiles automatically.
+Profilváltás előtt állíts le minden agent- és SafeWorker-példányt. A mérést futtató szkript ellenőrzi az aktív profilt, de nem vált automatikusan másikra.
 
-Check the active profile:
+Ellenőrizd az aktív profilt.
 
 ```powershell
 .\scripts\print_current_profile.ps1
 ```
 
-Switch to `ControlledEncryptionDemo`:
+Válts a `ControlledEncryptionDemo` profilra.
 
 ```powershell
 .\scripts\switch_profile.ps1 -Profile ControlledEncryptionDemo
@@ -118,50 +118,50 @@ Switch to `ControlledEncryptionDemo`:
   -OpenDashboard $true
 ```
 
-This mode uses a controlled SafeWorker process to run the `controlled-real-encryption` workload. The workload still requires `C:\RansomwareDefenseTest\.ransomware_defense_test_marker`, writes restore metadata under `logs\encryption_test`, and runs only on simulator-created test files. Real termination is allowed only for `RansomwareDefense.SafeWorker` after the worker state, target directory, safety marker, process name, and SafeWorker binary path checks pass. `DemoSafe` remains dry-run and logs what it would do.
+Ebben az üzemmódban egy ellenőrzött SafeWorker-folyamat futtatja a `controlled-real-encryption` forgatókönyvet. Ehhez szükség van a `C:\RansomwareDefenseTest\.ransomware_defense_test_marker` jelölőfájlra. A teszt kizárólag a szimulátor által létrehozott fájlokat érinti, a helyreállítás metaadatait pedig a `logs\encryption_test` mappába írja. A rendszer csak a `RansomwareDefense.SafeWorker` folyamatot állíthatja le ténylegesen, miután sikeresen ellenőrizte a végrehajtó folyamat állapotát, a célmappát, a biztonsági jelölőfájlt, a folyamat nevét és a SafeWorker futtatható fájljának útvonalát. A `DemoSafe` profilban a rendszer csak naplózza, mit tenne a próbafuttatás során.
 
-The prevention result is written to:
+A megelőzési mérés eredménye az alábbi fájlba kerül.
 
 ```text
 logs\controlled_encryption_prevention_report.json
 ```
 
-Switch back to `DemoSafe` after the prevention measurement:
+A mérés végén válts vissza a `DemoSafe` profilra.
 
 ```powershell
 .\scripts\switch_profile.ps1 -Profile DemoSafe
 ```
 
-## Profile switching
+## Profilváltás
 
-Profile check:
+Ellenőrizd az aktív profilt.
 
 ```powershell
 .\scripts\print_current_profile.ps1
 ```
 
-Switch to DemoSafe:
+Így válthatsz a `DemoSafe` profilra.
 
 ```powershell
 .\scripts\switch_profile.ps1 -Profile DemoSafe
 ```
 
-Switch to ControlledEncryptionDemo:
+Így válthatsz a `ControlledEncryptionDemo` profilra.
 
 ```powershell
 .\scripts\switch_profile.ps1 -Profile ControlledEncryptionDemo
 ```
 
-Prevention measurement workflow:
+A megelőzési mérés lépései
 
-1. Stop all Agent/SafeWorker processes.
-2. Switch profile:
+1. Állíts le minden agent- és SafeWorker-példányt.
+2. Válts profilt.
 
 ```powershell
 .\scripts\switch_profile.ps1 -Profile ControlledEncryptionDemo
 ```
 
-3. Run the measurement:
+3. Futtasd a mérést.
 
 ```powershell
 .\scripts\run_measurement.ps1 `
@@ -174,13 +174,13 @@ Prevention measurement workflow:
   -OpenDashboard $true
 ```
 
-4. Switch back:
+4. Válts vissza az eredeti profilra.
 
 ```powershell
 .\scripts\switch_profile.ps1 -Profile DemoSafe
 ```
 
-## Output files
+## Kimeneti fájlok
 
 - `logs\run_metadata.json`
 - `logs\test_evaluation_report.json`
@@ -196,40 +196,34 @@ Prevention measurement workflow:
 - `logs\holdout\file_activity_holdout_evaluation_report.json`
 - `logs\controlled_encryption_prevention_report.json`
 
-## Measurement ID vs scenario run_id
+## A mérés és az egyes forgatókönyvek azonosítói
 
-Measurement ID:
+A mérés azonosítója a teljes mérési sorozatra vonatkozik. A `run_metadata.json` fájlban találod meg.
 
-- identifies a full measurement campaign
-- example: `20260514_153000_demosafe_holdout_validation`
+A `run_id` a szimulátor egyetlen futását azonosítja a mérési sorozaton belül, például a `suspicious-rename` forgatókönyv egy futását.
 
-Scenario `run_id`:
+A szakdolgozati export és az irányítópult elsődleges azonosítója a `measurement_id`. A szimulátor egyes JSON-fájljaiban megmarad a forgatókönyv futásához tartozó `run_id`.
 
-- identifies one concrete simulator scenario execution
-- example: `20260514144939_suspicious-rename`
+## A méréshez tartozó adatok kiválasztása
 
-The thesis export and dashboard use `measurement_id` as the primary identifier. Individual simulator JSON files keep their scenario `run_id`.
+A `-CleanLogs $true` beállítás választható. A jelentéseknek akkor is reprodukálhatónak kell maradniuk, ha a `logs` mappában korábbi fájlok is vannak.
 
-## Measurement scoping
+A mérést futtató és az adatokat exportáló szkriptek a következő szabályok alapján szűrnek.
 
-`-CleanLogs $true` is optional. Reports must remain reproducible even when older files stay under `logs`.
+- Ha a fájl tartalmaz `measurement_id` mezőt, csak az aktuális méréssel megegyező azonosító esetén kerül be az eredményekbe.
+- A `measurement_id` nélküli régi fájlok akkor kerülnek be, ha a bennük rögzített időbélyeg a mérés kezdete (`started_at`) és a mérés végét követő 30. másodperc (`finished_at + 30 seconds`) közé esik.
+- A fájl létrehozási vagy módosítási idejét csak akkor veszik figyelembe, ha a régi fájlban nincs időbélyeg.
+- A `test_evaluation_report.json`, az irányítópult, a szakdolgozati összesítés és a forgatókönyvek futási metaadatai csak az aktuális mérés adatait tartalmazzák.
 
-The runner and export scripts scope measurement data as follows:
+Az exportba kizárólag a kiválasztott mérés kerül be. A szkriptek kihagyják a más futásokhoz tartozó forgatókönyvek eredményeit és a JSONL-fájlokban rögzített döntéseket.
 
-- files with `measurement_id` are included only when it matches the current measurement
-- legacy files without `measurement_id` are included only when their own timestamp falls between `started_at` and `finished_at + 30 seconds`
-- file creation/write time is used only as a fallback for legacy files that do not contain a timestamp
-- `test_evaluation_report.json`, dashboard, thesis summary, and scenario run metadata are filtered to the current measurement
+## Hibaelhárítás
 
-This prevents old `logs\simulator_runs`, stale scenario results, and previous JSONL decision lines from contaminating a new measurement export.
+### Az agent nem fut
 
-## Troubleshooting
+Indítsd el kézzel az agentet, vagy a mérés indításakor add meg a `-StartAgent $true` beállítást.
 
-### Agent is not running
-
-Start the Agent manually, or use `-StartAgent $true` with the measurement runner.
-
-Check detected Agent processes:
+Ezzel a paranccsal listázhatod az észlelt agentfolyamatokat.
 
 ```powershell
 Get-CimInstance Win32_Process |
@@ -237,9 +231,9 @@ Get-CimInstance Win32_Process |
   Select-Object ProcessId, Name, CommandLine
 ```
 
-### Agent did not become ready
+### Az agent nem vált üzemkésszé
 
-If `run_measurement.ps1` reports `Agent did not become ready`, check:
+Ha a `run_measurement.ps1` az `Agent did not become ready` üzenetet írja ki, ellenőrizd a következő fájlokat.
 
 ```text
 logs\measurement_agent_stdout.log
@@ -247,23 +241,23 @@ logs\measurement_agent_stderr.log
 logs\health_status.json
 ```
 
-If stdout contains `Application started`, `health_status=healthy`, or `Health status healthy`, the Agent probably started correctly and the readiness detection path should be investigated. The runner also prints the Agent PID, whether the process is still running, stdout/stderr log paths, the last 30 stdout/stderr lines, and whether `health_status.json` exists.
+Ha a szabványos kimeneten megjelenik az `Application started`, a `health_status=healthy` vagy a `Health status healthy` üzenet, az agent valószínűleg rendben elindult. Ilyenkor érdemes megvizsgálni, hogyan ismeri fel a szkript az üzemkész állapotot. A szkript kiírja az agent folyamatazonosítóját (PID), jelzi, hogy fut-e még a folyamat, és létezik-e a `health_status.json` fájl. Megjeleníti a szabványos kimenet és a hibakimenet naplóinak elérési útját, valamint mindkét napló utolsó 30 sorát is.
 
-You can increase the wait window:
+A várakozási időt is megnövelheted.
 
 ```powershell
 .\scripts\run_measurement.ps1 ... -StartAgent $true -AgentReadyTimeoutSeconds 90
 ```
 
-### Python API unavailable
+### A Python API nem érhető el
 
-Start the FastAPI inference API from the `ml-python` directory before running ML or holdout measurements.
+A gépi tanulási modellt vagy a független tesztadatokat használó mérések előtt az `ml-python` mappából indítsd el a modell előrejelzéseit kiszolgáló FastAPI-alkalmazást.
 
-### events.jsonl is being used by another process
+### Egy másik folyamat használja az `events.jsonl` fájlt
 
-This usually means multiple Agent processes are running, or an export/script is reading or writing the log at the same time.
+Ez általában azt jelzi, hogy egyszerre több agentpéldány fut, vagy a méréssel egy időben egy másik szkript vagy exportálási folyamat is használja a naplót.
 
-Check Agent processes:
+Ellenőrizd a futó agentpéldányokat.
 
 ```powershell
 Get-CimInstance Win32_Process |
@@ -271,11 +265,11 @@ Get-CimInstance Win32_Process |
   Select-Object ProcessId, Name, CommandLine
 ```
 
-If more than one Agent is listed, stop the duplicate Agent processes before starting the measurement again.
+Ha több példányt látsz, a mérés újraindítása előtt állítsd le a feleslegeseket.
 
-### Beragadt Agent leállítása
+### A háttérben maradt agent leállítása
 
-Ha egy korábbi mérés után kézzel szeretnéd leállítani a háttérben maradt Agent folyamatot:
+Ha egy korábbi mérés után az agent a háttérben maradt, az alábbi módon állíthatod le kézzel.
 
 ```powershell
 Get-CimInstance Win32_Process |
@@ -283,45 +277,45 @@ Get-CimInstance Win32_Process |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 ```
 
-### Run ID: n/a
+### Hiányzó futásazonosító (`Run ID: n/a`)
 
-`Run ID: n/a` is no longer expected in thesis summaries. If it appears, check `logs\run_metadata.json` and rerun the measurement through `scripts\run_measurement.ps1` so the export pipeline receives a valid `measurement_id`.
+A szakdolgozati összesítésekben már nem kellene megjelennie a `Run ID: n/a` jelzésnek. Ha mégis látod, ellenőrizd a `logs\run_metadata.json` fájlt, majd a `scripts\run_measurement.ps1` szkripttel indítsd újra a mérést, hogy az exportáláskor rendelkezésre álljon egy érvényes `measurement_id`.
 
-## Recommended workflow
+## Ajánlott munkamenet
 
-1. Python API indítása
-2. Measurement runner futtatása
-3. Dashboard ellenőrzése
-4. Thesis export ellenőrzése
-5. Eredmények archiválása
+1. Indítsd el a Python API-t.
+2. Futtasd a mérést a szkripttel.
+3. Ellenőrizd az irányítópultot.
+4. Ellenőrizd a szakdolgozati exportot.
+5. Archiváld az eredményeket.
 
-## Testing
+## Tesztelés
 
-Use the fast unit/default path during normal development. It excludes simulator and manual measurement paths that create many files or start SafeWorker:
+Fejlesztés közben használd az alapértelmezett, gyors egységteszteket. Ezek kihagyják azokat a szimulációkat és kézi méréseket, amelyek sok fájlt hoznak létre vagy elindítják a SafeWorkert.
 
 ```powershell
 dotnet test .\agent-csharp\RansomwareDefense.Agent.Tests\RansomwareDefense.Agent.Tests.csproj --filter "Category!=Integration&Category!=LongRunning&Category!=Manual"
 ```
 
-If only compilation is needed:
+Ha csak a projektet szeretnéd lefordítani, futtasd az alábbi parancsot.
 
 ```powershell
 dotnet build
 ```
 
-Script/integration tests:
+A szkript- és integrációs teszteket így indíthatod el.
 
 ```powershell
 dotnet test .\agent-csharp\RansomwareDefense.Agent.Tests\RansomwareDefense.Agent.Tests.csproj --filter "Category=Integration"
 ```
 
-Long/manual tests:
+A hosszabb vagy kézi tesztekhez ezt a parancsot használd.
 
 ```powershell
 dotnet test .\agent-csharp\RansomwareDefense.Agent.Tests\RansomwareDefense.Agent.Tests.csproj --filter "Category=LongRunning|Category=Manual"
 ```
-# Controlled Real Encryption Safety
+## Az ellenőrzött valódi titkosítás biztonsági feltételei
 
-The DemoSafe measurement can include `controlled-real-encryption`. This scenario uses real AES encryption only on simulator-created files in `C:\RansomwareDefenseTest`, requires `.ransomware_defense_test_marker`, writes key/IV restore metadata to `logs\encryption_test`, and supports `controlled-real-encryption-restore`.
+A `DemoSafe` profilú mérés tartalmazhatja a `controlled-real-encryption` forgatókönyvet. Ez valódi AES-titkosítást végez kizárólag a szimulátor által a `C:\RansomwareDefenseTest` mappában létrehozott fájlokon. A futtatáshoz szükséges a `.ransomware_defense_test_marker` jelölőfájl. A teszt a helyreállításhoz szükséges kulcs és inicializálóvektor (IV) adatait a `logs\encryption_test` mappába menti. A fájlok visszaállítását a `controlled-real-encryption-restore` forgatókönyv támogatja.
 
-It is a controlled defensive workload, not ransomware. It must not run on user directories, Desktop, Documents, full drives, or arbitrary recursive paths.
+Ez egy ellenőrzött védelmi teszt. A projekt nem futtat zsarolóvírust. Tilos a tesztet felhasználói mappákon, az Asztalon, a Dokumentumok mappában, teljes meghajtókon vagy tetszőlegesen kiválasztott mappafákon futtatni.

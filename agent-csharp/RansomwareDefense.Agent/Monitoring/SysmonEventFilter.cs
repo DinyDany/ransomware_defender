@@ -8,6 +8,12 @@ public sealed class SysmonEventFilter(IOptions<AgentOptions> options)
 
     public SysmonEventFilterResult Evaluate(SysmonEventRecord record)
     {
+        // ProcessMonitor opens newly started processes. Only exclude the agent as the source.
+        if (record.ProcessId == Environment.ProcessId)
+        {
+            return new SysmonEventFilterResult(false, "Event originated from the monitoring agent.");
+        }
+
         if (_options.IgnoreEventCodes.Contains(record.EventCode))
         {
             return new SysmonEventFilterResult(false, $"Event code {record.EventCode} is configured as ignored.");

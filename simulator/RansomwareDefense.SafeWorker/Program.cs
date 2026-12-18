@@ -2,8 +2,8 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using RansomwareDefense.Measurements;
 
-const string targetDirectory = @"C:\RansomwareDefenseTest";
 const string safetyMarkerFileName = ".ransomware_defense_test_marker";
 const string encryptedExtension = ".enc.test";
 const string advancedEncryptedExtension = ".lockedtest";
@@ -15,7 +15,7 @@ if (scenario is not ("suspicious-mass-write-worker" or "suspicious-rename-worker
     return 1;
 }
 
-var targetPath = Path.GetFullPath(targetDirectory);
+var targetPath = Path.GetFullPath(MeasurementTestDirectory.GetPath());
 Directory.CreateDirectory(targetPath);
 Console.WriteLine($"SafeWorker processId={Environment.ProcessId}");
 Console.WriteLine($"Scenario={scenario}");
@@ -27,6 +27,7 @@ var runDirectory = Path.Combine(
     targetPath,
     "SafeWorker",
     $"{startedAt:yyyyMMddHHmmss}_{scenario}");
+EnsurePathInsideTarget(runDirectory);
 Directory.CreateDirectory(runDirectory);
 
 try
@@ -318,16 +319,9 @@ static async Task RunControlledRealEncryptionAsync(
 
 static void VerifyControlledEncryptionSafety(string runDirectory)
 {
-    var targetPath = Path.GetFullPath(targetDirectory);
-    if (!string.Equals(
-            TrimTrailingSeparator(targetPath),
-            TrimTrailingSeparator(Path.GetFullPath(targetDirectory)),
-            StringComparison.OrdinalIgnoreCase))
-    {
-        throw new InvalidOperationException("Controlled encryption target directory is invalid.");
-    }
-
+    var targetPath = Path.GetFullPath(MeasurementTestDirectory.GetPath());
     var markerPath = Path.Combine(targetPath, safetyMarkerFileName);
+    MeasurementTestDirectory.RejectReparsePoints(markerPath);
     if (!File.Exists(markerPath))
     {
         throw new InvalidOperationException("Safety marker missing. Refusing to run controlled encryption workload.");
@@ -339,11 +333,12 @@ static void VerifyControlledEncryptionSafety(string runDirectory)
 static void EnsurePathInsideTarget(string path)
 {
     var fullPath = Path.GetFullPath(path);
-    var target = TrimTrailingSeparator(Path.GetFullPath(targetDirectory)) + Path.DirectorySeparatorChar;
+    var target = TrimTrailingSeparator(Path.GetFullPath(MeasurementTestDirectory.GetPath())) + Path.DirectorySeparatorChar;
     if (!fullPath.StartsWith(target, StringComparison.OrdinalIgnoreCase))
     {
         throw new InvalidOperationException("Controlled encryption path escaped the configured test directory.");
     }
+    MeasurementTestDirectory.RejectReparsePoints(fullPath);
 }
 
 static string TrimTrailingSeparator(string path)

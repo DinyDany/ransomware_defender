@@ -25,7 +25,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\..\tests\fixtures\silrad_process_events.json" LogicalName="silrad_process_events_golden.json" />
+    <EmbeddedResource Include="..\..\tests\fixtures\silrad_process_sequence.json" LogicalName="silrad_process_sequence_golden.json" />
     <ProjectReference Include="..\RansomwareDefense.Agent\RansomwareDefense.Agent.csproj" />
-    <Compile Include="..\..\simulator\RansomwareDefense.SafeSimulator\SafeSimulatorRunner.cs" Link="SafeSimulatorRunner.cs" />
+    <ProjectReference Include="..\..\simulator\RansomwareDefense.SafeSimulator\RansomwareDefense.SafeSimulator.csproj" />
+    <ProjectReference Include="..\..\simulator\RansomwareDefense.SafeWorker\RansomwareDefense.SafeWorker.csproj" />
   </ItemGroup>
 </Project>

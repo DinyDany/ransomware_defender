@@ -4,6 +4,8 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RansomwareDefense.Agent.Attribution;
 using RansomwareDefense.Agent.Configuration;
+using RansomwareDefense.Agent.Detection;
+using RansomwareDefense.Agent.Monitoring;
 
 namespace RansomwareDefense.Agent.Health;
 
@@ -12,7 +14,9 @@ public sealed class HealthCheckService(
     IHealthDependencyProbe probe,
     ProcessAttributionService attributionService,
     ProfileValidationResult profileValidation,
-    ILogger<HealthCheckService> logger) : BackgroundService
+    ILogger<HealthCheckService> logger,
+    ProcessEventMonitoringStatus? processEventStatus = null,
+    MonitoringRuntimeStatus? runtimeStatus = null) : BackgroundService
 {
     private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web)
     {
@@ -45,13 +49,24 @@ public sealed class HealthCheckService(
         var warnings = new List<string>();
         warnings.AddRange(profileValidation.Warnings);
         var unhealthy = false;
+        if (runtimeStatus?.HasFailures == true)
+        {
+            unhealthy = true;
+            warnings.AddRange(runtimeStatus.Failures);
+        }
+        if (_options.Model.IsProcessEventModel && processEventStatus?.Failure is { } monitoringFailure)
+        {
+            warnings.Add(monitoringFailure);
+            unhealthy = true;
+        }
         var isControlledTerminationDemo = string.Equals(
             profileValidation.ActiveProfile,
             "ControlledTerminationDemo",
             StringComparison.OrdinalIgnoreCase);
         var isIsolatedLabProfile =
             string.Equals(profileValidation.ActiveProfile, "IsolatedLabEnforced", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(profileValidation.ActiveProfile, "IsolatedLabObserveOnly", StringComparison.OrdinalIgnoreCase);
+            || string.Equals(profileValidation.ActiveProfile, "IsolatedLabObserveOnly", StringComparison.OrdinalIgnoreCase)
+            || profileValidation.ActiveProfile.StartsWith("SilradProcessEvents", StringComparison.OrdinalIgnoreCase);
         var pythonHealth = string.Equals(_options.Model.Mode, "REST", StringComparison.OrdinalIgnoreCase)
             ? await probe.CheckPythonApiAsync(_options.Model.RestEndpoint, cancellationToken)
             : new PythonApiHealthResult(true, "not_required");
@@ -59,6 +74,7 @@ public sealed class HealthCheckService(
         {
             warnings.Add(pythonHealth.Warning);
         }
+        if (_options.Model.IsProcessEventModel && !pythonHealth.Available) unhealthy = true;
 
         var sysmonHealth = probe.CheckSysmonLog(_options.Monitoring.SysmonLogName);
         if (!_options.Monitoring.EnableSysmonEventMonitor)
@@ -69,6 +85,7 @@ public sealed class HealthCheckService(
         if (_options.Monitoring.EnableSysmonEventMonitor && !sysmonHealth.Available)
         {
             warnings.Add(sysmonHealth.Warning ?? "Sysmon log is not available.");
+            if (_options.Model.IsProcessEventModel) unhealthy = true;
         }
 
         if (!_options.Monitoring.EnableFileActivityMonitor && !_options.Monitoring.EnableSysmonEventMonitor)
@@ -178,7 +195,7 @@ public sealed class HealthCheckService(
             featureColumnCount > 0,
             featureColumnCount,
             logsWritable,
-            warnings);
+            warnings) { CollectionHealth = runtimeStatus?.Snapshot() };
     }
 
     public async Task<HealthCheckRecord> WriteHealthStatusAsync(CancellationToken cancellationToken = default)

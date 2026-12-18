@@ -1,0 +1,33 @@
+{
+  "experiment": "silrad_sequence_generalization_v3",
+  "source": "fasttext-all-nofamily.csv",
+  "split_seed": 20261209,
+  "selection_seed": 20261210,
+  "outer_seed": 20261211,
+  "partition_policy": "Five stratified sequence-cluster folds: fold 0 test, fold 1 calibration, folds 2-4 fitting",
+  "cluster_policy": "SHA256 of the complete supported event-code sequence, independent of GUID and label; contradictory labels are retained together",
+  "selection_policy": "Three-fold sequence-cluster CV on fitting data only; maximize group recall at zero empirical false positives, then average precision, then fewer features",
+  "nested_validation": "Three outer sequence-cluster folds within fitting data; outer development fold 0 of three is calibration, other folds are inner fitting",
+  "block_calibration_max_fpr": 0.0,
+  "warn_calibration_max_fpr": 0.1,
+  "confirmation_policy": "max",
+  "promotion_gate": "Selected candidate must improve TP without increasing FP on both pooled nested predictions and final comparison against the fixed v2 reference; final candidate test FP must be zero",
+  "limitations": [
+    "Previously inspected SILRAD data: an internal development comparison, not a new blind or external test",
+    "Sequence clustering prevents exact trace duplication across partitions, not original execution or family leakage",
+    "No family identifiers: unseen-ransomware-family generalization cannot be established",
+    "No malware execution or newly collected training data"
+  ],
+  "candidates": [
+    {"name": "v2_reference", "representation": "v2", "estimator": "rf", "max_depth": 10, "min_samples_leaf": 3, "max_features": "sqrt", "weighting": "guid"},
+    {"name": "v2_cluster", "representation": "v2", "estimator": "rf", "max_depth": 10, "min_samples_leaf": 3, "max_features": "sqrt", "weighting": "cluster"},
+    {"name": "v2_regularized", "representation": "v2", "estimator": "rf", "max_depth": 12, "min_samples_leaf": 5, "max_features": 0.5, "weighting": "cluster"},
+    {"name": "v2_deep", "representation": "v2", "estimator": "rf", "max_depth": null, "min_samples_leaf": 2, "max_features": 0.5, "weighting": "cluster"},
+    {"name": "v2_extra", "representation": "v2", "estimator": "extra", "max_depth": null, "min_samples_leaf": 3, "max_features": 0.5, "weighting": "cluster"},
+    {"name": "v2_gradient", "representation": "v2", "estimator": "gradient", "weighting": "cluster"},
+    {"name": "v3_rf", "representation": "v3", "estimator": "rf", "max_depth": 10, "min_samples_leaf": 3, "max_features": "sqrt", "weighting": "cluster"},
+    {"name": "v3_regularized", "representation": "v3", "estimator": "rf", "max_depth": 12, "min_samples_leaf": 5, "max_features": 0.3, "weighting": "cluster"},
+    {"name": "v3_deep", "representation": "v3", "estimator": "rf", "max_depth": null, "min_samples_leaf": 2, "max_features": 0.3, "weighting": "cluster"},
+    {"name": "v3_extra", "representation": "v3", "estimator": "extra", "max_depth": null, "min_samples_leaf": 3, "max_features": 0.3, "weighting": "cluster"}
+  ]
+}

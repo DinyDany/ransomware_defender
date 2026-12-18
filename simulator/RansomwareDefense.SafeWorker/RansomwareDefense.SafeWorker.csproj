@@ -7,4 +7,7 @@
     <RootNamespace>RansomwareDefense.SafeWorker</RootNamespace>
     <AssemblyName>RansomwareDefense.SafeWorker</AssemblyName>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\config\MeasurementTestDirectory.cs" />
+  </ItemGroup>
 </Project>

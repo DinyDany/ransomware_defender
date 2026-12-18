@@ -3,6 +3,9 @@ using Microsoft.Extensions.Options;
 using RansomwareDefense.Agent.Attribution;
 using RansomwareDefense.Agent.Configuration;
 using RansomwareDefense.Agent.Health;
+using RansomwareDefense.Agent.Detection;
+using RansomwareDefense.Agent.Features;
+using RansomwareDefense.Agent.Monitoring;
 using Xunit;
 
 namespace RansomwareDefense.Agent.Tests;
@@ -174,7 +177,8 @@ public sealed class HealthCheckServiceTests : IDisposable
     private HealthCheckService CreateService(
         AgentOptions? options = null,
         FakeHealthDependencyProbe? probe = null,
-        ProfileValidationResult? profileValidation = null)
+        ProfileValidationResult? profileValidation = null,
+        MonitoringRuntimeStatus? runtimeStatus = null)
     {
         Directory.CreateDirectory(_tempDirectory);
         return new HealthCheckService(
@@ -182,7 +186,34 @@ public sealed class HealthCheckServiceTests : IDisposable
             probe ?? new FakeHealthDependencyProbe(),
             new ProcessAttributionService(Options.Create(options ?? CreateOptions())),
             profileValidation ?? new ProfileValidationResult("DemoSafe", []),
-            NullLogger<HealthCheckService>.Instance);
+            NullLogger<HealthCheckService>.Instance, runtimeStatus: runtimeStatus);
+    }
+
+    [Fact]
+    public async Task WatcherOverflowCannotReportHealthyEvenWhenDependenciesAreAvailable()
+    {
+        var status = new MonitoringRuntimeStatus();
+        status.Overflow("file_activity");
+        var result = await CreateService(runtimeStatus: status).RunHealthCheckAsync();
+        Assert.Equal("unhealthy", result.OverallStatus);
+        Assert.Contains(result.Warnings, warning => warning.Contains("overflow"));
+    }
+
+    [Fact]
+    public async Task RunHealthCheckAsync_ReportsProcessEventQueueFailureAsUnhealthy()
+    {
+        var options = CreateOptions();
+        options.Model.InputRepresentation = ProcessEventSchema.Representation;
+        options.MonitoringScope.Mode = "FullMachineLab";
+        options.MonitoringScope.LabOnly = true;
+        var status = new ProcessEventMonitoringStatus();
+        status.MarkFailure("Process event queue overflowed.");
+        var service = new HealthCheckService(Options.Create(options), new FakeHealthDependencyProbe(),
+            new ProcessAttributionService(Options.Create(options)), new ProfileValidationResult("SilradProcessEvents", []),
+            NullLogger<HealthCheckService>.Instance, status);
+        var report = await service.RunHealthCheckAsync();
+        Assert.Equal("unhealthy", report.OverallStatus);
+        Assert.Contains("Process event queue overflowed.", report.Warnings);
     }
 
     private AgentOptions CreateOptions()

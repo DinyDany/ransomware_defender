@@ -9,9 +9,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "measurement_progress.ps1")
+. (Join-Path $PSScriptRoot "agent_process_inspection.ps1")
+. (Join-Path $PSScriptRoot "measurement_test_directory.ps1")
 
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
-$targetDirectory = "C:\RansomwareDefenseTest"
+$targetDirectory = Get-MeasurementTestDirectory -Workspace $repoRoot
 $logsDirectory = Join-Path $repoRoot "logs"
 $holdoutDirectory = Join-Path $logsDirectory "holdout"
 $holdoutCsvRelative = "logs\holdout\file_activity_holdout.csv"
@@ -62,35 +65,9 @@ function Test-AgentRunning {
     }
 }
 
-function Get-AgentDetectionMethod {
-    param(
-        [string]$ProcessName,
-        [string]$CommandLine
-    )
-
-    if ([string]::Equals($ProcessName, "RansomwareDefense.Agent", [StringComparison]::OrdinalIgnoreCase)) {
-        return "process_name"
-    }
-
-    if ([string]::Equals($ProcessName, "dotnet", [StringComparison]::OrdinalIgnoreCase) -and
-        $CommandLine -like "*RansomwareDefense.Agent*") {
-        return "dotnet_command_line"
-    }
-
-    if ($CommandLine -like "*agent-csharp\RansomwareDefense.Agent*") {
-        return "agent_path_command_line"
-    }
-
-    if ($CommandLine -like "*RansomwareDefense.Agent.csproj*") {
-        return "agent_csproj_command_line"
-    }
-
-    return $null
-}
-
 function Get-AgentProcessDetections {
     try {
-        $processes = Get-CimInstance Win32_Process -ErrorAction Stop
+        $processes = @(Get-AgentProcessCandidates)
         $detections = @()
 
         foreach ($process in $processes) {
@@ -115,8 +92,7 @@ function Get-AgentProcessDetections {
 
         return @($detections | Sort-Object ProcessId)
     } catch {
-        Write-Warning "Agent process detection failed: $_"
-        return @()
+        throw $_
     }
 }
 
@@ -338,11 +314,10 @@ if ($StartAgent) {
     exit 1
 }
 
-New-Item -ItemType Directory -Force -Path $targetDirectory | Out-Null
 New-Item -ItemType Directory -Force -Path $holdoutDirectory | Out-Null
-dotnet run --project $simulatorProject -- init-test-directory
-if ($LASTEXITCODE -ne 0) {
-    throw "SafeSimulator init-test-directory failed."
+if ($env:RANSOMWARE_DEFENSE_CONTROLLER_RUN -ne '1') {
+    dotnet run --project $simulatorProject -- init-test-directory
+    if ($LASTEXITCODE -ne 0) { throw "SafeSimulator init-test-directory failed." }
 }
 
 $rowsBefore = Get-CsvDataRowCount $holdoutCsv
@@ -366,6 +341,7 @@ $measurementContext = [ordered]@{
 }
 $measurementContext | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $measurementContextPath -Encoding UTF8
 $runMetadata = Get-MeasurementMetadata `
+    -TargetDirectory $targetDirectory `
     -SourceDirectory $logsDirectory `
     -LogsDirectory $logsDirectory `
     -MeasurementName $measurementName `
@@ -388,7 +364,7 @@ try {
         Write-Host "Holdout collection iteration $iteration of $Repetitions"
 
         foreach ($scenario in $allScenarios) {
-            if ($CleanTestDirectory) {
+            if ($CleanTestDirectory -and $env:RANSOMWARE_DEFENSE_CONTROLLER_RUN -ne '1') {
                 $simulatorDirectory = Join-Path $targetDirectory "SafeSimulator"
                 if (Test-Path -LiteralPath $simulatorDirectory) {
                     Remove-Item -LiteralPath $simulatorDirectory -Recurse -Force
@@ -396,6 +372,8 @@ try {
             }
 
             Write-Host "Running scenario: $scenario"
+            Set-MeasurementProgress measurement "$scenario · $iteration/$Repetitions. ismétlés" `
+                -Current $totalRuns -Total ($allScenarios.Count * $Repetitions) -Unit 'teszteset'
             dotnet run --project $simulatorProject -- $scenario
             if ($LASTEXITCODE -ne 0) {
                 $errorMessage = "SafeSimulator scenario failed: $scenario"
@@ -403,6 +381,8 @@ try {
             }
 
             $totalRuns++
+            Set-MeasurementProgress measurement "$scenario befejeződött" `
+                -Current $totalRuns -Total ($allScenarios.Count * $Repetitions) -Unit 'teszteset'
             if ($benignScenarios -contains $scenario) {
                 $benignRuns++
             } elseif ($suspiciousScenarios -contains $scenario) {
@@ -431,6 +411,7 @@ $rowsAdded = [math]::Max(0, $rowsAfter - $rowsBefore)
 $holdoutCsvExists = Test-Path -LiteralPath $holdoutCsv
 $finishedAt = (Get-Date).ToUniversalTime().ToString("o")
 $runMetadata = Get-MeasurementMetadata `
+    -TargetDirectory $targetDirectory `
     -SourceDirectory $logsDirectory `
     -LogsDirectory $logsDirectory `
     -MeasurementName $measurementName `

@@ -23,4 +23,8 @@ public sealed record HealthCheckRecord(
     [property: JsonPropertyName("feature_columns_loaded")] bool FeatureColumnsLoaded,
     [property: JsonPropertyName("feature_column_count")] int FeatureColumnCount,
     [property: JsonPropertyName("logs_directory_writable")] bool LogsDirectoryWritable,
-    [property: JsonPropertyName("warnings")] IReadOnlyList<string> Warnings);
+    [property: JsonPropertyName("warnings")] IReadOnlyList<string> Warnings)
+{
+    [JsonPropertyName("collection_health")]
+    public object? CollectionHealth { get; init; }
+}

@@ -1,10 +1,10 @@
-# Safe Test Scenarios
+# Biztonságos tesztforgatókönyvek
 
-This document describes harmless local test scenarios for the DryRun ransomware-defense prototype. The simulator does not encrypt files, destroy files, download malware, run malware, or stop processes. It only writes plain text test files under `C:\RansomwareDefenseTest`.
+Ez az útmutató a zsarolóvírusok elleni prototípus helyi tesztjeit mutatja be. A `DryRun` alaptesztek során a szimulátor csak egyszerű szöveges tesztfájlokat ír a `C:\RansomwareDefenseTest` mappába. Nem titkosít vagy semmisít meg fájlokat, nem tölt le és nem futtat kártevőt, és folyamatokat sem állít le. Az ellenőrzött folyamatleállítást és a valódi titkosítást külön fejezetek ismertetik.
 
-## 1. Start The Python Inference API
+## 1. A modell előrejelzéseit kiszolgáló Python API indítása
 
-From the repository root:
+A projekt gyökérmappájából indítsd el az API-t.
 
 ```powershell
 cd ml-python
@@ -12,58 +12,58 @@ cd ml-python
 python -m uvicorn src.inference_api:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Health check:
+Ellenőrizd az API állapotát.
 
 ```text
 http://127.0.0.1:8000/health
 ```
 
-## 2. Start The C# Agent
+## 2. A C#-agent indítása
 
-In another terminal:
+Nyiss egy másik terminált, és futtasd a következő parancsokat.
 
 ```powershell
 cd agent-csharp
 dotnet run --project .\RansomwareDefense.Agent\RansomwareDefense.Agent.csproj
 ```
 
-Keep `DryRun` set to `true`. Sysmon monitoring remains controlled by `agent-csharp\RansomwareDefense.Agent\appsettings.json`.
+A `DryRun` értékét hagyd `true` állásban. A Sysmon-figyelést az `agent-csharp\RansomwareDefense.Agent\appsettings.json` fájlban szabályozhatod.
 
-Safe scenario testing should use the `DemoSafe` profile:
+A biztonságos tesztekhez a `DemoSafe` profilt használd.
 
 ```json
 "Profile": "DemoSafe"
 ```
 
-`DemoSafe` is intended for thesis demonstrations: DryRun, Sysmon and FileActivity monitoring, REST model scoring, console notifications, and the DryRun Response Engine are enabled, while process termination is disabled.
+A `DemoSafe` profil szakdolgozati bemutatókhoz készült. Aktív benne a próbafuttatás (DryRun), a Sysmon- és a FileActivity-figyelés, a modell REST API-n keresztüli pontozása, a konzolos értesítés és a válaszműveletek szimulációja. A folyamatok leállítása le van tiltva.
 
-Other profiles:
+További profilok
 
-- `Research`: use when you need more detailed logs and ignored Sysmon events for analysis.
-- `QuietMonitoring`: use for background monitoring without console notifications.
-- `ControlledTerminationDemo`: use only for the harmless `RansomwareDefense.SafeWorker` controlled termination demonstration.
+- `Research` – Akkor használd, ha az elemzéshez részletesebb naplókra és a kihagyott Sysmon-eseményekre is szükséged van.
+- `QuietMonitoring` – Háttérben futó megfigyelés konzolos értesítések nélkül.
+- `ControlledTerminationDemo` – Kizárólag az ártalmatlan `RansomwareDefense.SafeWorker` folyamat ellenőrzött leállításának bemutatására szolgál.
 
-Change the `Profile` value in `appsettings.json`, then restart the agent. Unknown profiles fall back to `DemoSafe`.
+Módosítsd a `Profile` értékét az `appsettings.json` fájlban, majd indítsd újra az agentet. Ismeretlen profilnév esetén az agent a `DemoSafe` profilt használja.
 
-At startup, the agent also writes a health report to:
+Induláskor az agent az alábbi fájlba menti az állapotjelentést.
 
 ```text
 logs\health_status.json
 ```
 
-The health check verifies the Python API `/health` endpoint, Sysmon log availability, SILRAD feature columns, log directory writability, DryRun mode, and Response Engine safety settings.
+Az állapotellenőrzés kiterjed a Python API `/health` végpontjára, a Sysmon-napló elérhetőségére, a SILRAD jellemzőoszlopaira, a naplómappa írhatóságára, a DryRun módra és a válaszműveletek biztonsági beállításaira.
 
-Health status values:
+Az állapotjelző lehetséges értékei
 
-- `healthy`: the main configured components are available.
-- `degraded`: the system can continue, but a component needs attention, such as the Python API being unavailable or the Sysmon log missing.
-- `unhealthy`: a critical problem exists, such as an unwritable logs directory or invalid safety configuration.
+- `healthy` – A beállított fő összetevők elérhetők.
+- `degraded` – A rendszer tovább működhet, de valamelyik összetevőt ellenőrizni kell. Ilyen például, ha a Python API nem érhető el, vagy hiányzik a Sysmon-napló.
+- `unhealthy` – Kritikus probléma lépett fel, például a naplómappa nem írható, vagy a biztonsági beállítások érvénytelenek.
 
-For manual troubleshooting, check `http://127.0.0.1:8000/health` for the Python API and confirm that the Windows Event Log `Microsoft-Windows-Sysmon/Operational` exists when Sysmon monitoring is enabled.
+Kézi hibaelhárításkor ellenőrizd a Python API-t a `http://127.0.0.1:8000/health` címen. Ha engedélyezve van a Sysmon-figyelés, győződj meg arról is, hogy létezik a `Microsoft-Windows-Sysmon/Operational` Windows-eseménynapló.
 
-## 3. Run The SafeSimulator
+## 3. A SafeSimulator futtatása
 
-Run each scenario from the repository root:
+A forgatókönyveket a projekt gyökérmappájából futtasd.
 
 ```powershell
 dotnet run --project .\simulator\RansomwareDefense.SafeSimulator -- benign-small
@@ -78,54 +78,54 @@ dotnet run --project .\simulator\RansomwareDefense.SafeSimulator -- suspicious-m
 dotnet run --project .\simulator\RansomwareDefense.SafeSimulator -- suspicious-rename
 ```
 
-Or run the full automated safe test sequence:
+A teljes automatizált biztonságos tesztsorozatot egyben is elindíthatod.
 
 ```powershell
 .\scripts\run_safe_tests.ps1 -CleanLogs $true
 ```
 
-Optional delay between scenarios:
+Igény szerint szünetet iktathatsz a forgatókönyvek közé.
 
 ```powershell
 .\scripts\run_safe_tests.ps1 -CleanLogs $false -DelayBetweenScenariosSeconds 5
 ```
 
-Run only the benign baseline / false positive scenarios:
+Ha csak az ártalmatlan tevékenységek alapmérését és a téves riasztások vizsgálatát szeretnéd futtatni, használd az alábbi parancsot.
 
 ```powershell
 .\scripts\run_benign_baseline_tests.ps1
 ```
 
-This creates:
+Az eredmény ebbe a fájlba kerül.
 
 ```text
 logs\benign_baseline_report.json
 ```
 
-Use this report to measure false positives on normal activity. `false_positive_blocks` counts benign scenarios where at least one block decision happened. `false_positive_warnings` counts benign scenarios where warning decisions happened. A warning may be acceptable for `allow_or_warn` scenarios, but a block in any benign baseline scenario should be investigated.
+A jelentésből megállapíthatod, hogy a rendszer milyen gyakran jelez tévesen normál használat közben. A `false_positive_blocks` azoknak az ártalmatlan forgatókönyveknek a számát mutatja, amelyekben legalább egy blokkolási döntés született. A `false_positive_warnings` a figyelmeztetést kiváltó ártalmatlan forgatókönyveket számolja. Az `allow_or_warn` esetekben elfogadható a figyelmeztetés, de az ártalmatlan alapmérés során minden blokkolási döntést ki kell vizsgálni.
 
-Optional file-activity ML training data collection:
+Igény szerint tanítóadatokat gyűjthetsz a fájlműveleteket elemző modellhez.
 
 ```powershell
 .\scripts\run_training_data_collection.ps1
 .\scripts\train_file_activity_model.ps1
 ```
 
-This keeps appending labeled 5-second FileActivity windows to:
+A gyűjtés folyamatosan hozzáfűzi a címkézett, öt másodperces FileActivity-időablakokat az alábbi fájlhoz.
 
 ```text
 logs\training\file_activity_training_windows.csv
 ```
 
-The training collection uses benign and suspicious SafeSimulator scenarios only. It does not run `controlled-termination-demo`, does not execute malware, and does not replace the current safety heuristic. The resulting model is exposed through `/predict-file-activity` and is reporting-only in v1.
+A tanítóadatok gyűjtése csak a SafeSimulator ártalmatlan és gyanúsnak tűnő forgatókönyveit használja. A `controlled-termination-demo` kimarad, kártevő nem fut, és a jelenlegi biztonsági heurisztika érvényben marad. Az így tanított modell a `/predict-file-activity` végponton érhető el. Az első verzióban az eredmények csak a jelentésekbe kerülnek.
 
-For thesis measurements, prefer the automated run archive. Each full run creates:
+Szakdolgozati mérésekhez célszerű az automatikusan készülő archívumot használni. Minden teljes futáskor létrejön az alábbi mappa.
 
 ```text
 logs\runs\<timestamp>_<profile>\
 ```
 
-The run archive contains:
+A futás archívumának tartalma
 
 - `run_metadata.json`
 - `events.jsonl`
@@ -141,85 +141,85 @@ The run archive contains:
 - `test_evaluation_summary.csv`
 - `dashboard.html`
 
-The root `logs\` directory remains the current working output. The timestamped `logs\runs\...` folder is the stable snapshot to keep for later comparison.
-The dashboard is the visual summary for the automated measurement run; it is generated from the JSON reports in the same archive folder.
+A gyökérben lévő `logs\` mappába mindig az aktuális eredmények kerülnek. A későbbi összehasonlításhoz az időbélyeggel ellátott `logs\runs\...` mappát őrizd meg.
+Az irányítópult az automatizált mérés eredményeit szemlélteti. Az ugyanabban az archív mappában található JSON-jelentésekből készül.
 
-Each run prints the scenario name, target directory, planned file count, and a safety notice. A per-run summary is written to:
+Minden futáskor megjelenik a forgatókönyv neve, a célmappa, a fájlok tervezett száma és egy biztonsági tájékoztató. A futás összesítése a következő fájlba kerül.
 
 ```text
 logs\simulator_runs\<timestamp>_<scenario>.json
 ```
 
-The simulator also writes marker events to `logs\events.jsonl`:
+A szimulátor a futás elejét és végét is jelzi a `logs\events.jsonl` naplóban.
 
 - `simulator_scenario_start`
 - `simulator_scenario_end`
 
-Both marker events include a `run_id` such as `<timestamp>_<scenario>`. The report service uses the timestamps between these markers to assign `response_decision` events to the matching test scenario.
+Mindkét jelölőesemény tartalmaz egy `run_id` azonosítót, például `<timestamp>_<scenario>` formában. A jelentéskészítő szolgáltatás a két jelölő közé eső időbélyegek alapján rendeli a `response_decision` eseményeket a megfelelő forgatókönyvhöz.
 
-## Scenario Meanings
+## A forgatókönyvek és a várt eredmények
 
-- `benign-small`: creates 10 `.txt` files and modifies 5, with short pauses. Expected result: usually `allow`.
-- `benign-backup`: creates 100 files and copies them to a `Backup` subfolder. Expected result: `allow` or mild `warn`.
-- `benign-editor`: creates 20 document-like files and performs small repeated edits. Expected result: usually `allow`.
-- `benign-document-editing`: creates several small text documents and edits them slowly in small batches. Expected result: `allow`.
-- `benign-photo-import`: creates image-named placeholder files across multiple album folders, similar to importing photos. Expected result: `allow` or mild `warn`.
-- `benign-project-build`: creates and updates build/cache-style temporary files under `obj`, `bin`, `.cache`, and generated folders. Expected result: `allow` or `warn`.
-- `benign-log-rotation`: creates log files, appends normal log lines, and rotates a small number of older logs by renaming them. Expected result: `allow` or `warn`.
-- `benign-backup-large`: creates a larger source set and copy-like backup files across multiple backup folders without ransomware-like rename/delete patterns. Expected result: `allow` or `warn`.
-- `suspicious-mass-write`: creates 100 files and quickly appends harmless text to all of them. Expected result: `warn` or `block`.
-- `suspicious-rename`: creates 100 files, renames them to `.lockedtest`, then restores the original names. Expected result: `warn` or `block`.
+- `benign-small` – Rövid szünetekkel létrehoz 10 `.txt` fájlt, majd 5-öt módosít közülük. A várt döntés általában `allow`.
+- `benign-backup` – Létrehoz 100 fájlt, és a `Backup` almappába másolja őket. A várt döntés `allow` vagy enyhe figyelmeztetés (`warn`).
+- `benign-editor` – Létrehoz 20 dokumentumhoz hasonló fájlt, és többször kisebb módosításokat végez rajtuk. A várt döntés általában `allow`.
+- `benign-document-editing` – Több rövid szöveges dokumentumot hoz létre, majd lassan, kis csoportokban szerkeszti őket. A várt döntés `allow`.
+- `benign-photo-import` – Több albummappában képfájlokra utaló nevű tesztfájlokat hoz létre, így utánozza a fényképek importálását. A várt döntés `allow` vagy enyhe figyelmeztetés (`warn`).
+- `benign-project-build` – A projekt fordításakor és gyorsítótárazásakor keletkező ideiglenes fájlokat utánozza. Az `obj`, `bin`, `.cache` és más generált mappákban fájlokat hoz létre és frissít. A várt döntés `allow` vagy `warn`.
+- `benign-log-rotation` – Naplófájlokat hoz létre, szokásos naplóbejegyzéseket fűz hozzájuk, majd átnevez néhány régebbi naplót. A várt döntés `allow` vagy `warn`.
+- `benign-backup-large` – Nagyobb fájlkészletet hoz létre, majd több mappába készít róla másolatokat. A művelet nem jár zsarolóvírusra jellemző tömeges átnevezéssel vagy törléssel. A várt döntés `allow` vagy `warn`.
+- `suspicious-mass-write` – Létrehoz 100 fájlt, majd gyors egymásutánban ártalmatlan szöveget fűz mindegyikhez. A várt döntés `warn` vagy `block`.
+- `suspicious-rename` – Létrehoz 100 fájlt, a kiterjesztésüket `.lockedtest` értékre változtatja, majd visszaállítja az eredeti neveket. A várt döntés `warn` vagy `block`.
 
-The suspicious scenarios are detection-pattern tests only. They do not perform encryption or destructive actions.
+A fenti két gyanúsnak tűnő forgatókönyv kizárólag az észlelési mintákat teszteli. Egyik sem titkosít fájlokat, és nem végez adatvesztést okozó műveletet.
 
-## Detection Paths
+## Az észlelés módjai
 
-The prototype uses two separate decision paths:
+A prototípus két külön eljárással hoz döntést.
 
-- Sysmon events use the SILRAD-compatible feature mapper and the Python FastAPI ML model. These decisions are logged with `source = REST_SYSMON`.
-- FileActivity windows use a dedicated rule-based `FileActivityHeuristicScorer`. These decisions are logged with `source = FILE_ACTIVITY_HEURISTIC`.
+- A Sysmon-eseményeket a SILRAD-kompatibilis jellemzőleképező és a Pythonban, FastAPI-n keresztül elérhető modell értékeli ki. A naplóban ezeket a döntéseket a `source = REST_SYSMON` jelöli.
+- A FileActivity-időablakokat a szabályalapú `FileActivityHeuristicScorer` értékeli ki. Ezeket a döntéseket a `source = FILE_ACTIVITY_HEURISTIC` jelöli.
 
-These paths are intentionally separate. SILRAD is a Sysmon-based dataset, while the FileActivity monitor produces aggregate window features such as `created_count`, `changed_count`, `renamed_count`, and `estimated_write_intensity`. Keeping the FileActivity path heuristic reduces false positives for benign but intensive actions such as editing or backup-like file creation.
+Az elkülönítés oka, hogy a SILRAD Sysmon-eseményekből álló adathalmaz. A FileActivity-figyelő ezzel szemben időablakonként összesíti a jellemzőket, például a létrehozások (`created_count`), módosítások (`changed_count`) és átnevezések (`renamed_count`) számát, valamint az írás becsült intenzitását (`estimated_write_intensity`). A FileActivity szabályalapú értékelése csökkenti a téves riasztások számát az intenzív, de ártalmatlan műveleteknél, például szerkesztés vagy biztonsági mentés során.
 
-The FileActivity heuristic treats backup-like activity as a special case: many create/copy events alone are not enough for a `block` decision when there is no mass rename/delete activity and only a small number of extensions/directories are involved. In that case, high volume is downgraded to `warn`. Mass rename and mass delete remain strong suspicious signals, and high-volume changes across several extensions are still expected to trigger `warn` or `block`.
+A FileActivity heurisztikája külön kezeli a biztonsági mentésre hasonlító tevékenységet. Ha nincs tömeges átnevezés vagy törlés, és a műveletek csak kevés fájlkiterjesztést és mappát érintenek, a sok létrehozás vagy másolás önmagában kevés a `block` döntéshez. Ilyenkor a rendszer `warn` szintű figyelmeztetést ad. A tömeges átnevezés és törlés továbbra is erősen gyanús jel. Ha sok módosítás többféle kiterjesztést is érint, továbbra is `warn` vagy `block` döntés várható.
 
-## Reading Results
+## Az eredmények értelmezése
 
-Detailed event logs:
+A részletes eseménynaplót itt találod.
 
 ```text
 logs\events.jsonl
 ```
 
-Detection summary:
+Az észlelések összesítése ebbe a fájlba kerül.
 
 ```text
 logs\detection_report.json
 ```
 
-Measurement summary for thesis evaluation:
+A szakdolgozati kiértékeléshez készült mérési összesítés itt érhető el.
 
 ```text
 logs\test_evaluation_report.json
 ```
 
-User-visible DryRun alerts:
+A felhasználó számára látható DryRun-riasztásokat ezek a fájlok tartalmazzák.
 
 ```text
 logs\alerts.jsonl
 logs\alert_report.json
 ```
 
-DryRun response actions:
+A DryRun módban tervezett válaszműveleteket itt találod.
 
 ```text
 logs\response_actions.jsonl
 logs\response_report.json
 ```
 
-Use `detection_report.json` to inspect overall decisions, maximum and average ransomware probability, top suspicious processes, and detailed `blocked_events` / `warn_events`.
+A `detection_report.json` fájlban áttekintheted a döntéseket, a zsarolóvírus jelenlétére adott legnagyobb és átlagos valószínűséget, a leggyanúsabb folyamatokat, továbbá a blokkolási és figyelmeztetési események részleteit (`blocked_events` és `warn_events`).
 
-Use `test_evaluation_report.json` for scenario-based measurement. Its top-level fields are:
+A forgatókönyvenkénti méréshez a `test_evaluation_report.json` fájlt használd. A fájl legfelső szintjén a következő mezők találhatók.
 
 - `generated_at`
 - `total_scenarios`
@@ -227,9 +227,9 @@ Use `test_evaluation_report.json` for scenario-based measurement. Its top-level 
 - `failed_scenarios`
 - `scenario_results`
 
-Each `scenario_results` item contains the scenario name, `run_id`, start/end timestamps, allow/warn/block counts, maximum and average probability, blocked events, expected result, and `test_passed`.
+A `scenario_results` minden eleme tartalmazza a forgatókönyv nevét, a `run_id` azonosítót, a kezdés és befejezés időbélyegét, az engedélyezések, figyelmeztetések és blokkolási döntések számát, a legnagyobb és az átlagos valószínűséget, a blokkolási eseményeket, a várt eredményt és a `test_passed` mezőt.
 
-Expected result rules:
+A forgatókönyvenként várt eredmények
 
 - `benign-small`: `allow`
 - `benign-editor`: `allow`
@@ -243,61 +243,61 @@ Expected result rules:
 - `suspicious-rename`: `warn_or_block`
 - `controlled-termination-demo`: `controlled_termination`
 
-`test_passed` means:
+A `test_passed` mező értékét a következő feltételek határozzák meg.
 
-- `allow`: passed if `block_count = 0`
-- `allow_or_warn`: passed if `block_count = 0`
-- `warn_or_block`: passed if `warn_count > 0` or `block_count > 0`
-- `controlled_termination`: passed if a block decision occurred, or at least one controlled SafeWorker termination was recorded, or the simulator summary says `worker_was_terminated=true`
+- `allow` – A teszt sikeres, ha `block_count = 0`.
+- `allow_or_warn` – A teszt sikeres, ha `block_count = 0`.
+- `warn_or_block` – A teszt sikeres, ha `warn_count > 0` vagy `block_count > 0`.
+- `controlled_termination` – A sikerhez elegendő, ha blokkolási döntés született, a rendszer legalább egy ellenőrzött SafeWorker-leállítást rögzített, vagy a szimulátor összesítésében `worker_was_terminated=true` szerepel.
 
-Decision meanings:
+A döntések jelentése
 
-- `allow`: the observed activity stayed below the current detection thresholds.
-- `warn`: the activity should be reviewed, but DryRun performs no enforcement.
-- `block`: the prototype would block in a future enforcement version, but in DryRun it only logs the decision.
+- `allow` – A megfigyelt tevékenység az aktuális észlelési küszöbértékek alatt maradt.
+- `warn` – A tevékenységet érdemes felülvizsgálni. DryRun módban nincs tényleges beavatkozás.
+- `block` – Egy későbbi, beavatkozásra képes verzió blokkolná a tevékenységet. DryRun módban a prototípus csak naplózza a döntést.
 
-`passed_scenarios` is the number of scenario results matching the expected behavior. `failed_scenarios` is the number of scenarios where benign behavior was blocked or suspicious behavior did not produce at least a warning.
+A `passed_scenarios` azt mutatja, hány forgatókönyv eredménye felelt meg a várakozásoknak. A `failed_scenarios` azokat az eseteket számolja, amikor a rendszer ártalmatlan tevékenységre blokkolást javasolt, vagy gyanús viselkedésre még figyelmeztetést sem adott.
 
-## Alert Logs
+## Riasztási naplók
 
-`alerts.jsonl` contains only `warn` and `block` decisions. `allow` decisions stay in `events.jsonl` as `response_decision` entries, but they do not create alerts.
+Az `alerts.jsonl` csak a `warn` és `block` döntéseket tartalmazza. Az `allow` döntések `response_decision` bejegyzésként megmaradnak az `events.jsonl` naplóban, de nem váltanak ki riasztást.
 
-Alert severity values:
+A riasztások súlyossági szintjei
 
-- `medium`: warning; the activity should be reviewed.
-- `high`: suspicious behavior that would be blocked in a future enforcement version. In DryRun mode it is only logged and printed to the console.
+- `medium` – Közepes szintű figyelmeztetés. A tevékenységet érdemes felülvizsgálni.
+- `high` – Magas szintű riasztás. A gyanús viselkedést egy későbbi, beavatkozásra képes verzió blokkolná. DryRun módban a rendszer csak naplózza és kiírja a konzolra.
 
-`alert_report.json` summarizes alerts across both decision sources:
+Az `alert_report.json` mindkét döntési forrás riasztásait összesíti.
 
 - `REST_SYSMON`
 - `FILE_ACTIVITY_HEURISTIC`
 
-The report includes total alert counts, medium/high counts, latest alerts, and top alert sources. In SafeSimulator runs, benign-small should produce no alert, benign-editor and benign-backup may produce medium alerts but should not produce high alerts, while suspicious scenarios should produce at least medium or high alerts.
+A jelentés tartalmazza a riasztások teljes számát, a közepes és a magas szintű riasztások számát, a legutóbbi riasztásokat és a legtöbbször riasztó forrásokat. A SafeSimulator `benign-small` tesztje várhatóan nem vált ki riasztást. A `benign-editor` és a `benign-backup` esetében közepes szintű riasztás előfordulhat, magas szintű nem várható. A gyanús forgatókönyveknek legalább egy közepes vagy magas szintű riasztást kell kiváltaniuk.
 
-## Process Attribution v1
+## A fájlműveletek folyamatokhoz rendelése (v1)
 
-Process Attribution v1 is an experimental reporting layer. It tries to identify a likely process candidate for aggregated `FILE_ACTIVITY_HEURISTIC` windows, but it does not enable general process termination.
+Az első verzióban a folyamatokhoz rendelés kísérleti jelentéskészítési funkció. Megpróbálja azonosítani, melyik folyamat végezhette az összesített `FILE_ACTIVITY_HEURISTIC` időablakban észlelt műveleteket. Ez nem engedélyezi tetszőleges folyamatok leállítását.
 
-Attribution sources:
+A hozzárendelés adatforrásai
 
-- `controlled_worker_state.json` during `ControlledTerminationDemo`
-- recent process starts from `ProcessMonitor`
-- Sysmon process create events from `SysmonEventMonitor`
+- A `ControlledTerminationDemo` alatt a `controlled_worker_state.json` fájl
+- A `ProcessMonitor` által észlelt legutóbbi folyamatindítások
+- A `SysmonEventMonitor` által gyűjtött Sysmon-folyamatindítási események
 
-The output appears in:
+A hozzárendelés eredménye az alábbi helyeken jelenik meg.
 
-- `events.jsonl` response decision payloads as `attribution`
-- `detection_report.json` blocked/warn events
-- `alert_report.json` latest alerts and attribution summary fields
-- `response_actions.jsonl` response action records
-- `dashboard.html` under `Attribution Summary`
-- `thesis_measurement_summary.md` under `Folyamat-hozzarendeles elokeszitese`
+- `events.jsonl` – A válaszműveletről hozott döntések `attribution` mezőjében
+- `detection_report.json` – A blokkolási és figyelmeztetési eseményeknél
+- `alert_report.json` – A legutóbbi riasztásoknál és a hozzárendelést összesítő mezőkben
+- `response_actions.jsonl` – A válaszműveletek bejegyzéseiben
+- `dashboard.html` – Az `Attribution Summary` szakaszban
+- `thesis_measurement_summary.md` – A `Folyamat-hozzarendeles elokeszitese` szakaszban
 
-This is a heuristic v1 feature for thesis measurement and later engineering work. ControlledTerminationDemo still uses a separate SafeWorker-only safety mechanism; attribution data must not be treated as permission to terminate arbitrary processes.
+Ez a heurisztikus funkció a szakdolgozati méréseket és a későbbi fejlesztést segíti. A `ControlledTerminationDemo` továbbra is külön, kizárólag a SafeWorkerre vonatkozó biztonsági ellenőrzést használ. A hozzárendelési adatok alapján tilos tetszőleges folyamatot leállítani.
 
-## User Notifications
+## Felhasználói értesítések
 
-Console notifications are controlled in `agent-csharp\RansomwareDefense.Agent\appsettings.json`:
+A konzolos értesítéseket az `agent-csharp\RansomwareDefense.Agent\appsettings.json` fájlban állíthatod be.
 
 ```json
 "Notifications": {
@@ -308,21 +308,21 @@ Console notifications are controlled in `agent-csharp\RansomwareDefense.Agent\ap
 }
 ```
 
-`MinSeverity` controls which alerts are shown to the user:
+A `MinSeverity` határozza meg, mely riasztások jelennek meg a felhasználónak.
 
-- `medium`: medium and high alerts are shown.
-- `high`: only high alerts are shown.
-- `none`: no user notification is shown.
+- `medium` – A közepes és magas szintű riasztások jelennek meg.
+- `high` – Csak a magas szintű riasztások jelennek meg.
+- `none` – A felhasználó nem kap értesítést.
 
-`CooldownSeconds` suppresses repeated user notifications from the same `source` and `severity` within the configured time window. This reduces alert noise during high-volume tests. The cooldown only affects user-visible notifications; every warn/block alert is still written to `alerts.jsonl`.
+A `CooldownSeconds` által megadott időtartamon belül a rendszer elrejti az azonos forrású (`source`) és súlyosságú (`severity`) ismétlődő értesítéseket. Így nagy terhelésű teszteknél kevesebb értesítés jelenik meg. A korlátozás csak a megjelenítésre vonatkozik. Az `alerts.jsonl` fájlba minden figyelmeztetés és blokkolási javaslat bekerül.
 
-Windows toast notifications are intentionally disabled by default. The current implementation is a DryRun stub and does not require extra packages. The prototype remains safe because notifications only display/log alerts and never stop processes or modify files.
+A Windows felugró értesítései alapértelmezés szerint ki vannak kapcsolva. A jelenlegi megvalósítás csak próbafuttatásra szolgál, és nem igényel további csomagokat. Az értesítések kizárólag megjelenítik vagy naplózzák a riasztásokat. Nem állítanak le folyamatot, és nem módosítanak fájlokat.
 
-## Response Engine
+## A válaszműveletek kezelése
 
-The Response Engine records what the prototype would do after a `high` / `block` alert. It does not perform real enforcement in this version.
+A válaszmodul rögzíti, hogy a prototípus milyen műveletet tervez egy `high` súlyosságú, `block` döntéshez kapcsolódó riasztás után. A bemutatott beállításokkal nem történik tényleges beavatkozás.
 
-Configuration:
+A modul beállításai
 
 ```json
 "Response": {
@@ -332,59 +332,59 @@ Configuration:
 }
 ```
 
-`DryRun=true` means actions are recorded only as planned actions. `AllowProcessTermination=false` is an additional safety guard: even if DryRun were changed later, process termination remains disabled unless this flag is explicitly changed in a future enforcement-focused version.
+A `DryRun=true` beállítás mellett a rendszer csak tervezett műveletként rögzíti a válaszokat. Az `AllowProcessTermination=false` további biztonsági korlát. A folyamatleállítás a DryRun későbbi kikapcsolása esetén is tiltva marad, amíg egy beavatkozásra képes verzióban ezt a beállítást külön nem módosítják.
 
-Response action outputs:
+A válaszműveletek kimeneti fájljai
 
-- `logs\response_actions.jsonl`: one JSONL entry per high/block planned response.
-- `logs\response_report.json`: total response actions, dry-run vs real action counts, latest actions, and actions grouped by source.
+- `logs\response_actions.jsonl` – Minden magas szintű, blokkolási döntéshez kapcsolódó tervezett válasz külön JSONL-bejegyzést kap.
+- `logs\response_report.json` – Tartalmazza a válaszműveletek teljes számát, a szimulált és tényleges műveletek számát, a legutóbbi műveleteket, valamint a műveletek forrás szerinti bontását.
 
-In the default `DemoSafe` profile, planned actions are descriptive only:
+Az alapértelmezett `DemoSafe` profil csak leírja a tervezett műveleteket.
 
-- `REST_SYSMON`: would isolate or terminate a suspicious process in a non-DryRun mode.
-- `FILE_ACTIVITY_HEURISTIC`: would pause or block suspicious file activity in a non-DryRun mode.
+- `REST_SYSMON` – Tényleges beavatkozás esetén elkülönítené vagy leállítaná a gyanús folyamatot.
+- `FILE_ACTIVITY_HEURISTIC` – Tényleges beavatkozás esetén felfüggesztené vagy blokkolná a gyanús fájlműveleteket.
 
-## Controlled Termination Demo
+## Az ellenőrzött folyamatleállítás bemutatása
 
-The controlled termination demo is intentionally separate from the default safe scenario suite. It is not malware testing. It only uses a self-owned harmless worker process:
+A folyamatleállítás bemutatója külön fut az alapértelmezett biztonságos tesztsorozattól. A bemutató nem használ kártevőt. Kizárólag a projekt saját, ártalmatlan tesztfolyamatával dolgozik.
 
 ```text
 simulator\RansomwareDefense.SafeWorker
 ```
 
-The worker only modifies plain text test files under `C:\RansomwareDefenseTest`. It does not encrypt files, destroy files, download malware, or touch user/system files.
+A tesztfolyamat ebben a bemutatóban kizárólag a `C:\RansomwareDefenseTest` mappában lévő egyszerű szöveges tesztfájlokat módosítja. Nem titkosít vagy semmisít meg fájlokat, nem tölt le kártevőt, és nem érint felhasználói vagy rendszerfájlokat.
 
-To run the demo:
+A bemutató indításának lépései
 
-1. Change `agent-csharp\RansomwareDefense.Agent\appsettings.json`:
+1. Módosítsd az `agent-csharp\RansomwareDefense.Agent\appsettings.json` fájlban a profilt.
 
 ```json
 "Profile": "ControlledTerminationDemo"
 ```
 
-2. Build the solution.
-3. Start the Python API.
-4. Start the C# agent.
-5. Run:
+2. Fordítsd le a teljes megoldást.
+3. Indítsd el a Python API-t.
+4. Indítsd el a C#-agentet.
+5. Futtasd az alábbi parancsot.
 
 ```powershell
 dotnet run --project .\simulator\RansomwareDefense.SafeSimulator -- controlled-termination-demo
 ```
 
-The agent may attempt real termination only if every safety condition is true:
+Az agent csak akkor kísérelheti meg a folyamat tényleges leállítását, ha minden biztonsági feltétel teljesül.
 
 - `Response:DryRun = false`
 - `AllowControlledTestTermination = true`
-- the target process name is `RansomwareDefense.SafeWorker`
-- the target image/path identifies the SafeWorker binary
+- A célfolyamat neve `RansomwareDefense.SafeWorker`.
+- A célfolyamat futtatható fájlja és annak elérési útja alapján egyértelműen azonosítható a SafeWorker.
 
-All other processes are denied and logged. Browsers, editors, terminals, system processes, and unknown processes must never be terminated by this prototype. After the demo, switch back to:
+Minden más folyamat leállítását megtagadja és naplózza a rendszer. A prototípus soha nem állíthat le böngészőt, szerkesztőt, terminált, rendszerfolyamatot vagy ismeretlen folyamatot. A bemutató után válts vissza az alábbi profilra.
 
 ```json
 "Profile": "DemoSafe"
 ```
 
-The SafeSimulator summary for `controlled-termination-demo` includes:
+A `controlled-termination-demo` forgatókönyv SafeSimulator-összesítése a következő mezőket tartalmazza.
 
 - `worker_process_id`
 - `worker_process_name`
@@ -395,58 +395,59 @@ The SafeSimulator summary for `controlled-termination-demo` includes:
 - `worker_was_terminated`
 - `controlled_worker_state_path`
 
-In `logs\test_evaluation_report.json`, this scenario uses `expected_result: controlled_termination`. A successful result means the demo produced a block-level response and/or the response engine recorded a controlled termination of the SafeWorker process. The evaluation result may also include `worker_process_id`, `worker_process_name`, `worker_was_terminated`, and `successful_test_terminations`.
+A `logs\test_evaluation_report.json` fájlban ennél a forgatókönyvnél az `expected_result: controlled_termination` érték szerepel. A bemutató sikeres, ha blokkolási szintű válasz született, vagy a válaszmodul rögzítette a SafeWorker ellenőrzött leállítását, esetleg mindkettő megtörtént. A kiértékelés tartalmazhatja a `worker_process_id`, `worker_process_name`, `worker_was_terminated` és `successful_test_terminations` mezőket is.
 
-The controlled termination demo is a separate measurement and is not part of the normal DemoSafe automated suite in `scripts\run_safe_tests.ps1`. It should be run only after switching to `ControlledTerminationDemo`, and the agent must be restarted after switching profiles.
+Az ellenőrzött folyamatleállítás külön mérés, ezért a `scripts\run_safe_tests.ps1` szokásos automatizált DemoSafe-tesztsorozata kihagyja. A bemutatót csak a `ControlledTerminationDemo` profilra váltás után futtasd. Profilváltáskor újra kell indítani az agentet.
 
-To export the dedicated report:
+A bemutató saját jelentését az alábbi paranccsal exportálhatod.
 
 ```powershell
 .\scripts\export_controlled_termination_report.ps1
 ```
 
-Output:
+Az eredmény ebbe a fájlba kerül.
 
 ```text
 logs\controlled_termination_report.json
 ```
 
-The report combines `response_report.json`, `response_actions.jsonl`, `test_evaluation_report.json`, `controlled_worker_state.json`, and the latest `simulator_runs\*controlled-termination-demo.json` summary. The success condition is `controlled_termination_successful=true`, which is normally driven by `successful_test_terminations >= 1` and `real_action_result=controlled_test_process_terminated`.
+A jelentés a `response_report.json`, `response_actions.jsonl`, `test_evaluation_report.json` és `controlled_worker_state.json` fájlok adatait, valamint a legutóbbi `simulator_runs\*controlled-termination-demo.json` összesítést egyesíti. A siker feltétele a `controlled_termination_successful=true` érték. Ezt rendszerint a `successful_test_terminations >= 1` és a `real_action_result=controlled_test_process_terminated` együttes teljesülése eredményezi.
 
-## Export Thesis Report
+## A szakdolgozati jelentés exportálása
 
-Generate a markdown and CSV summary from `logs\test_evaluation_report.json`:
+Készíts Markdown- és CSV-összesítést a `logs\test_evaluation_report.json` fájlból.
 
 ```powershell
 .\scripts\export_test_report.ps1
 ```
 
-Export into a selected run archive:
+Egy archivált futás exportálásához válassz mappanevet a `scripts/list_test_runs.ps1` által kiírt listáról. Az alábbi példák végig ugyanazt a `$run` változót használják.
 
 ```powershell
-.\scripts\export_test_report.ps1 -OutputDirectory .\logs\runs\20260507_210000_DemoSafe
+$run = Join-Path '.\logs\runs' (Read-Host 'Run directory name')
+.\scripts\export_test_report.ps1 -InputDirectory $run -OutputDirectory $run
 ```
 
-Outputs:
+A létrejövő fájlok
 
 ```text
 logs\test_evaluation_summary.md
 logs\test_evaluation_summary.csv
 ```
 
-Generate a local HTML dashboard from the current `logs\` reports:
+Az aktuális `logs\` mappában található jelentésekből így készíthetsz helyi HTML-irányítópultot.
 
 ```powershell
 .\scripts\export_dashboard.ps1
 ```
 
-Generate a dashboard from a run archive:
+Egy archivált futásból is készíthetsz irányítópultot.
 
 ```powershell
-.\scripts\export_dashboard.ps1 -InputDirectory ".\logs\runs\20260507_210000_DemoSafe" -OutputFile ".\logs\runs\20260507_210000_DemoSafe\dashboard.html"
+.\scripts\export_dashboard.ps1 -InputDirectory $run -OutputFile (Join-Path $run 'dashboard.html')
 ```
 
-The dashboard is a static HTML report, not a live monitor. It reads these reports when present:
+Az irányítópult statikus HTML-jelentés, így nem frissül élőben. Elkészítésekor a szkript az alábbi fájlokat olvassa be, ha elérhetők.
 
 - `health_status.json`
 - `test_evaluation_report.json`
@@ -454,45 +455,47 @@ The dashboard is a static HTML report, not a live monitor. It reads these report
 - `alert_report.json`
 - `response_report.json`
 
-It does not require internet access or external CSS/JavaScript. If a report is missing, the dashboard still renders and shows the missing file in a dedicated section.
+Nincs szükség internetkapcsolatra vagy külső CSS- és JavaScript-fájlokra. Az irányítópult hiányzó jelentés esetén is megjelenik, és külön szakaszban jelzi a hiányzó fájlt.
 
-The System Health section shows the latest health check snapshot from `health_status.json`. It includes `health_timestamp`, `health_status_age_seconds`, and `health_data_fresh`. If the health data is older than 60 seconds, the dashboard warns that it may be stale. To refresh it, run the agent and wait for `health_status.json` to update, then regenerate `dashboard.html`.
+A rendszerállapotot bemutató `System Health` szakasz a `health_status.json` fájlban rögzített legutóbbi ellenőrzés adatait jeleníti meg. Itt találod a `health_timestamp`, `health_status_age_seconds` és `health_data_fresh` mezőket. Ha az adatok 60 másodpercnél régebbiek, az irányítópult figyelmeztet, hogy elavultak lehetnek. Frissítéshez indítsd el az agentet, várd meg a `health_status.json` frissülését, majd készítsd el újra a `dashboard.html` fájlt.
 
-The markdown file includes a compact table with `scenario`, `expected_result`, `total_decisions`, `allow_count`, `warn_count`, `block_count`, `max_probability`, and `test_passed`, plus a short automatic evaluation sentence for thesis documentation.
+A Markdown-fájl rövid táblázatban összesíti a `scenario`, `expected_result`, `total_decisions`, `allow_count`, `warn_count`, `block_count`, `max_probability` és `test_passed` mezőket. A táblázatot egy automatikusan előállított, rövid értékelő mondat egészíti ki a szakdolgozathoz.
 
-List previous run archives:
+Listázd a korábbi futások archívumait.
 
 ```powershell
 .\scripts\list_test_runs.ps1
 ```
 
-Compare two run archives:
+Hasonlíts össze két archivált futást.
 
 ```powershell
-.\scripts\compare_test_runs.ps1 -RunA 20260507_210000_DemoSafe -RunB 20260507_213000_Research
+$runA = Read-Host 'First run directory name'
+$runB = Read-Host 'Second run directory name'
+.\scripts\compare_test_runs.ps1 -RunA $runA -RunB $runB
 ```
 
-The comparison shows per-scenario allow/warn/block counts and pass/fail status for both runs, then writes a markdown report to `logs\run_comparison_<timestamp>.md`.
+Az összehasonlítás forgatókönyvenként megmutatja mindkét futás engedélyezéseinek, figyelmeztetéseinek és blokkolási döntéseinek számát, valamint a teszt sikerét vagy sikertelenségét. Az eredmény a `logs\run_comparison_<timestamp>.md` Markdown-jelentésbe kerül.
 
-Create a thesis measurement package:
+Készíts mérési csomagot a szakdolgozathoz.
 
 ```powershell
 .\scripts\export_thesis_package.ps1
 ```
 
-Or export from a selected run archive:
+A csomagot egy kiválasztott futás archívumából is exportálhatod.
 
 ```powershell
-.\scripts\export_thesis_package.ps1 -InputDirectory ".\logs\runs\20260507_210000_DemoSafe"
+.\scripts\export_thesis_package.ps1 -InputDirectory $run
 ```
 
-The export folder is created under:
+Az exportálás során az alábbi mappa jön létre.
 
 ```text
 logs\thesis_exports\<timestamp>\
 ```
 
-It contains the copied dashboard, CSV/markdown summaries, JSON reports, optional `run_metadata.json`, and `thesis_measurement_summary.md`. For thesis submission or screenshots, the most useful files are usually:
+A mappa tartalmazza az irányítópult másolatát, a CSV- és Markdown-összesítéseket, a JSON-jelentéseket, a `run_metadata.json` fájlt, ha rendelkezésre áll, valamint a `thesis_measurement_summary.md` fájlt. A szakdolgozat beadásához és képernyőképek készítéséhez általában a következő fájlok a leghasznosabbak.
 
 - `dashboard.html`
 - `thesis_measurement_summary.md`
@@ -503,7 +506,7 @@ It contains the copied dashboard, CSV/markdown summaries, JSON reports, optional
 - `alert_report.json`
 - `response_report.json`
 
-For a repeatable thesis measurement, archive these files together after each run:
+A szakdolgozati mérés megismételhetősége érdekében minden futás után együtt archiváld az alábbi fájlokat.
 
 - `logs\events.jsonl`
 - `logs\detection_report.json`
@@ -515,10 +518,10 @@ For a repeatable thesis measurement, archive these files together after each run
 - `logs\health_status.json`
 - `logs\test_evaluation_summary.md`
 - `logs\test_evaluation_summary.csv`
-- the matching `logs\simulator_runs\<timestamp>_<scenario>.json`
+- Az adott futáshoz tartozó `logs\simulator_runs\<timestamp>_<scenario>.json`
 - `agent-csharp\RansomwareDefense.Agent\appsettings.json`
-# Controlled Real Encryption Scenario
+## Ellenőrzött teszt valódi titkosítással
 
-`controlled-real-encryption` is a suspicious safe scenario with `expected_result=warn_or_block`. It creates simulator-owned text files under `C:\RansomwareDefenseTest`, backs them up, encrypts them with AES, renames them to `.enc.test`, and writes restore metadata to `logs\encryption_test`.
+A `controlled-real-encryption` biztonságos körülmények között teszteli a gyanúsnak minősülő tevékenységet. A várt eredmény `expected_result=warn_or_block`. A szimulátor saját szöveges tesztfájlokat hoz létre a `C:\RansomwareDefenseTest` mappában, biztonsági másolatot készít róluk, majd AES-sel titkosítja őket, és a kiterjesztésüket `.enc.test` értékre változtatja. A helyreállítás metaadatait a `logs\encryption_test` mappába írja.
 
-It only runs when `C:\RansomwareDefenseTest\.ransomware_defense_test_marker` exists. Use `init-test-directory` to create the marker and `controlled-real-encryption-restore` to restore the original `.txt` files.
+A teszt csak akkor fut le, ha létezik a `C:\RansomwareDefenseTest\.ransomware_defense_test_marker` jelölőfájl. A jelölőfájlt az `init-test-directory` paranccsal hozhatod létre. Az eredeti `.txt` fájlokat a `controlled-real-encryption-restore` forgatókönyvvel állíthatod vissza.

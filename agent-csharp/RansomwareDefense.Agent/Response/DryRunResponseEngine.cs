@@ -2,13 +2,15 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RansomwareDefense.Agent.Alerts;
+using RansomwareDefense.Agent.Monitoring;
 
 namespace RansomwareDefense.Agent.Response;
 
 public sealed class DryRunResponseEngine(
     IOptions<AgentOptions> options,
     ControlledProcessTerminator controlledProcessTerminator,
-    ILogger<DryRunResponseEngine> logger) : IResponseEngine
+    ILogger<DryRunResponseEngine> logger,
+    ControllerSession? session = null) : IResponseEngine
 {
     private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web);
     private readonly AgentOptions _options = options.Value;
@@ -67,6 +69,8 @@ public sealed class DryRunResponseEngine(
             alert.Image,
             alert.Features,
             cancellationToken);
+        if (alert.Source == Detection.SilradProcessEventDetector.Source)
+            session?.RecordResponse(termination);
 
         var action = new ResponseActionRecord(
             DateTimeOffset.UtcNow,
@@ -157,6 +161,7 @@ public sealed class DryRunResponseEngine(
         }
 
         var isSilrad = string.Equals(alert.Source, "SILRAD_ML_MODEL", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(alert.Source, Detection.SilradProcessEventDetector.Source, StringComparison.OrdinalIgnoreCase)
             || string.Equals(alert.DecisionSource, "SILRAD_ML_MODEL", StringComparison.OrdinalIgnoreCase)
             || string.Equals(alert.DecisionSource, "HYBRID", StringComparison.OrdinalIgnoreCase);
 
@@ -166,6 +171,11 @@ public sealed class DryRunResponseEngine(
 
     private string PlannedActionFor(string source)
     {
+        if (string.Equals(source, Detection.SilradProcessEventDetector.Source, StringComparison.Ordinal))
+            return _options.DryRun || _options.Response.DryRun
+                ? "Would stop the identified process after a SILRAD process event model block"
+                : "Stop a non-critical isolated lab process after a SILRAD process event model block and identity checks";
+
         if (string.Equals(source, "SILRAD_PROCESS_WINDOW_AGGREGATION", StringComparison.OrdinalIgnoreCase))
         {
             if (string.Equals(_options.Profile, "IsolatedLabEnforced", StringComparison.OrdinalIgnoreCase))
@@ -184,6 +194,7 @@ public sealed class DryRunResponseEngine(
         }
 
         return string.Equals(source, "SILRAD_ML_MODEL", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(source, "REST_SYSMON", StringComparison.OrdinalIgnoreCase)
             ? "Would isolate or terminate suspicious process in non-DryRun mode"
             : source.Contains("FILE_ACTIVITY", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(source, "CONTROLLED_ENCRYPTION_FAST_BLOCK", StringComparison.OrdinalIgnoreCase)

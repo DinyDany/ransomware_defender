@@ -71,14 +71,12 @@ public sealed class ScriptArchiveTests
     {
         var script = File.ReadAllText(FindScript("export_dashboard.ps1"));
 
-        Assert.Contains("Measurement: ", script, StringComparison.Ordinal);
-        Assert.Contains("Measurement type: ", script, StringComparison.Ordinal);
-        Assert.Contains("Measurement ID: ", script, StringComparison.Ordinal);
+        Assert.Contains("<h1>$(HtmlEncode $MeasurementName)</h1>", script, StringComparison.Ordinal);
         Assert.Contains("Export source: ", script, StringComparison.Ordinal);
-        Assert.Contains("Raw source directory: ", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("Raw source directory: ", script, StringComparison.Ordinal);
         Assert.Contains("profile_measurement_metadata.json", script, StringComparison.Ordinal);
-        Assert.Contains("Mixed/stale measurement data", script, StringComparison.Ordinal);
-        Assert.Contains("DemoSafe and ControlledTerminationDemo should be exported separately", script, StringComparison.Ordinal);
+        Assert.Contains("Get-MeasurementExportQuality", script, StringComparison.Ordinal);
+        Assert.Contains("HtmlEncode $reason", script, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -278,7 +276,7 @@ public sealed class ScriptArchiveTests
         var script = File.ReadAllText(FindScript("run_file_activity_holdout_collection.ps1"));
 
         Assert.Contains("Get-AgentProcessDetections", script, StringComparison.Ordinal);
-        Assert.Contains("Get-CimInstance Win32_Process", script, StringComparison.Ordinal);
+        Assert.Contains("Get-AgentProcessCandidates", script, StringComparison.Ordinal);
         Assert.Contains("RansomwareDefense.Agent", script, StringComparison.Ordinal);
         Assert.Contains("already running", script, StringComparison.Ordinal);
         Assert.Contains("reusing PID", script, StringComparison.Ordinal);
@@ -345,7 +343,7 @@ public sealed class ScriptArchiveTests
         Assert.Contains("Write-AgentReadinessDiagnostics", script, StringComparison.Ordinal);
         Assert.Contains("last 30 stdout lines", script, StringComparison.Ordinal);
         Assert.Contains("last 30 stderr lines", script, StringComparison.Ordinal);
-        Assert.Contains("Get-CimInstance Win32_Process", script, StringComparison.Ordinal);
+        Assert.Contains("Get-AgentProcessCandidates", script, StringComparison.Ordinal);
         Assert.Contains("RansomwareDefense.Agent.csproj", script, StringComparison.Ordinal);
         Assert.Contains("Agent already running; reusing PID", script, StringComparison.Ordinal);
         Assert.Contains("Existing agent was reused; leaving it running.", script, StringComparison.Ordinal);
@@ -357,7 +355,8 @@ public sealed class ScriptArchiveTests
         Assert.Contains("measurement_agent_stderr.log", script, StringComparison.Ordinal);
         Assert.Contains("Multiple agent processes detected. Stop duplicates before running measurement.", script, StringComparison.Ordinal);
         Assert.Contains("$script:startedAgent = $process", script, StringComparison.Ordinal);
-        Assert.Contains("\"stopped_gracefully\"", script, StringComparison.Ordinal);
+        Assert.Contains("\"drained\"", script, StringComparison.Ordinal);
+        Assert.Contains("\"drain_incomplete\"", script, StringComparison.Ordinal);
         Assert.Contains("\"killed\"", script, StringComparison.Ordinal);
         Assert.Contains("\"not_running\"", script, StringComparison.Ordinal);
         Assert.Contains("\"failed_to_stop\"", script, StringComparison.Ordinal);
@@ -381,7 +380,9 @@ public sealed class ScriptArchiveTests
         Assert.Contains("prevention_target_met", script, StringComparison.Ordinal);
         Assert.Contains("prevention_target_files_before_termination", script, StringComparison.Ordinal);
         Assert.Contains("$filesBeforeTermination -le $preventionTargetFilesBeforeTermination", script, StringComparison.Ordinal);
-        Assert.Contains("decision_source = $blockDecisionSource", script, StringComparison.Ordinal);
+        Assert.Matches(@"\$effectiveFinalDecisionSource = if \(\$aggregateActionSuccessful\) \{\s*""SILRAD_PROCESS_WINDOW_AGGREGATION""\s*\} elseif \(\$blockDecisionSource\) \{\s*\$blockDecisionSource", script);
+        Assert.Matches(@"(?m)^\s*decision_source = \$effectiveFinalDecisionSource\s*$", script);
+        Assert.Matches(@"(?m)^\s*final_decision_source = \$effectiveFinalDecisionSource\s*$", script);
     }
 
     [Fact]
@@ -421,12 +422,12 @@ public sealed class ScriptArchiveTests
         Assert.Contains("prevention_target_met", dashboard, StringComparison.Ordinal);
         Assert.Contains("decision_source", dashboard, StringComparison.Ordinal);
         Assert.Contains("restore_successful", dashboard, StringComparison.Ordinal);
-        Assert.Contains("Kontrollált valódi titkosítás megakadályozása", thesis, StringComparison.Ordinal);
+        Assert.Contains("Szimuláció és beavatkozás", thesis, StringComparison.Ordinal);
         Assert.Contains("files_encrypted_before_first_warn", thesis, StringComparison.Ordinal);
         Assert.Contains("files_encrypted_before_first_block", thesis, StringComparison.Ordinal);
         Assert.Contains("files_encrypted_before_termination", thesis, StringComparison.Ordinal);
         Assert.Contains("prevention_target_met", thesis, StringComparison.Ordinal);
-        Assert.Contains("beállított célérték", thesis, StringComparison.Ordinal);
+        Assert.Contains("prevention_target_files_before_termination", thesis, StringComparison.Ordinal);
         Assert.Contains("prevention_events", dashboard, StringComparison.Ordinal);
     }
 
@@ -435,7 +436,11 @@ public sealed class ScriptArchiveTests
     {
         var script = File.ReadAllText(FindScript("run_measurement.ps1"));
 
-        Assert.Contains("DryRun=false is only allowed for ControlledTerminationDemo or ControlledEncryptionDemo measurements.", script, StringComparison.Ordinal);
+        Assert.Contains(@"$isIsolatedLabEnforcedProfile = $activeProfile -in @(""IsolatedLabEnforced"", ""SilradProcessEventsEnforced"")", script, StringComparison.Ordinal);
+        Assert.Contains("if (-not $dryRun -and", script, StringComparison.Ordinal);
+        Assert.Contains(@"-not [string]::Equals($activeProfile, ""ControlledTerminationDemo"", [StringComparison]::OrdinalIgnoreCase) -and", script, StringComparison.Ordinal);
+        Assert.Contains(@"-not [string]::Equals($activeProfile, ""ControlledEncryptionDemo"", [StringComparison]::OrdinalIgnoreCase) -and", script, StringComparison.Ordinal);
+        Assert.Matches(@"-not \$isIsolatedLabEnforcedProfile\) \{\s*throw ""DryRun=false is only allowed", script);
         Assert.Contains("RunControlledTerminationDemo requires -Profile ControlledTerminationDemo.", script, StringComparison.Ordinal);
         Assert.Contains("Active appsettings profile must be ControlledTerminationDemo", script, StringComparison.Ordinal);
         Assert.Contains("RunControlledEncryptionPrevention requires -Profile ControlledEncryptionDemo.", script, StringComparison.Ordinal);
@@ -462,28 +467,21 @@ public sealed class ScriptArchiveTests
         var script = File.ReadAllText(FindScript("export_dashboard.ps1"));
 
         Assert.Contains("Missing report", script, StringComparison.Ordinal);
-        Assert.Contains("No health status report available.", script, StringComparison.Ordinal);
+        Assert.Contains("health_status.json", script, StringComparison.Ordinal);
         Assert.Contains("$missingReports", script, StringComparison.Ordinal);
         Assert.Contains("dashboard.html", script, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void ExportDashboardScript_ShowsHealthSnapshotFreshness()
+    public void ExportDashboardScript_ShowsCoverageWithoutRepeatingHealthMetadata()
     {
         var script = File.ReadAllText(FindScript("export_dashboard.ps1"));
 
-        Assert.Contains("Overall status", script, StringComparison.Ordinal);
-        Assert.Contains("Active profile", script, StringComparison.Ordinal);
-        Assert.Contains("DryRun", script, StringComparison.Ordinal);
-        Assert.Contains("Health check time", script, StringComparison.Ordinal);
-        Assert.Contains("Age (seconds)", script, StringComparison.Ordinal);
-        Assert.Contains("Python API", script, StringComparison.Ordinal);
-        Assert.Contains("Sysmon log", script, StringComparison.Ordinal);
-        Assert.Contains("Response engine", script, StringComparison.Ordinal);
-        Assert.Contains("Feature columns", script, StringComparison.Ordinal);
-        Assert.DoesNotContain("Fresh health data", script, StringComparison.Ordinal);
-        Assert.Contains("last checked:", script, StringComparison.Ordinal);
-        Assert.Contains("not a live status", script, StringComparison.Ordinal);
+        Assert.Contains("Events received by agent", script, StringComparison.Ordinal);
+        Assert.Contains("$sysmonReadinessReport.log_error", script, StringComparison.Ordinal);
+        Assert.Contains("$health.warnings", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("Age (seconds)", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("last checked:", script, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -535,8 +533,9 @@ public sealed class ScriptArchiveTests
 
         Assert.Contains("Write-Warning", script, StringComparison.Ordinal);
         Assert.Contains("thesis_measurement_summary.md", script, StringComparison.Ordinal);
-        Assert.Contains("Hianyzo riportok", script, StringComparison.Ordinal);
-        Assert.Contains("test_evaluation_report.json hianyzik", script, StringComparison.Ordinal);
+        Assert.Contains("Hiányzó riportok", script, StringComparison.Ordinal);
+        Assert.Contains("$expectedReports -contains $fileName", script, StringComparison.Ordinal);
+        Assert.Contains("foreach ($missing in $missingFiles)", script, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -544,9 +543,11 @@ public sealed class ScriptArchiveTests
     {
         var script = File.ReadAllText(FindScript("export_thesis_package.ps1"));
 
-        Assert.Contains("$mixedDataWarning", script, StringComparison.Ordinal);
-        Assert.Contains("DemoSafe profil mellett kontrollalt leallitasi eredmenyek", script, StringComparison.Ordinal);
-        Assert.Contains("Valodi folyamatleallitas: nem tortent, a rendszer DryRun modban futott.", script, StringComparison.Ordinal);
+        Assert.Contains("Get-MeasurementExportQuality", script, StringComparison.Ordinal);
+        Assert.Contains("$exportQuality.reasons", script, StringComparison.Ordinal);
+        var scope = File.ReadAllText(FindScript("measurement_export_scope.ps1"));
+        Assert.Contains("$Metadata.active_profile -eq \"DemoSafe\"", scope, StringComparison.Ordinal);
+        Assert.Contains("$response.real_actions -gt 0", scope, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -555,10 +556,10 @@ public sealed class ScriptArchiveTests
         var script = File.ReadAllText(FindScript("export_thesis_package.ps1"));
 
         Assert.Contains("file_activity_model_comparison_report.json", script, StringComparison.Ordinal);
-        Assert.Contains("ML es heurisztika elteresenek ertelmezese", script, StringComparison.Ordinal);
-        Assert.Contains("reporting-only modban futott", script, StringComparison.Ordinal);
-        Assert.Contains("scenario_breakdown", script, StringComparison.Ordinal);
-        Assert.Contains("decision fusion", script, StringComparison.Ordinal);
+        Assert.Contains("$fileActivityComparison.model_available_count -gt 0", script, StringComparison.Ordinal);
+        Assert.Contains("$fileActivityComparison.agreement_count", script, StringComparison.Ordinal);
+        Assert.Contains("$fileActivityComparison.disagreement_count", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("decision fusion", script, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -566,22 +567,22 @@ public sealed class ScriptArchiveTests
     {
         var script = File.ReadAllText(FindScript("export_thesis_package.ps1"));
 
-        Assert.Contains("ML validacio megbizhatosaga", script, StringComparison.Ordinal);
-        Assert.Contains("split_strategy", script, StringComparison.Ordinal);
-        Assert.Contains("possible_leakage_warning", script, StringComparison.Ordinal);
-        Assert.Contains("run_id", script, StringComparison.Ordinal);
+        Assert.Contains("$fileActivityHoldout.train_holdout_run_id_overlap_count", script, StringComparison.Ordinal);
+        Assert.Contains("$fileActivityHoldout.possible_holdout_leakage_warning", script, StringComparison.Ordinal);
+        Assert.Contains("$fileActivityHoldout.holdout_sha256", script, StringComparison.Ordinal);
         Assert.Contains("file_activity_model_holdout_report.json", script, StringComparison.Ordinal);
-        Assert.Contains("Holdout validacio", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("split_strategy", script, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void ExportThesisPackageScript_IncludesFalsePositiveAnalysisNarrative()
+    public void ExportThesisPackageScript_IncludesMeasuredFalsePositivesWithoutDevelopmentNotes()
     {
         var script = File.ReadAllText(FindScript("export_thesis_package.ps1"));
 
-        Assert.Contains("Joindulatu baseline es teves pozitiv elemzes", script, StringComparison.Ordinal);
-        Assert.Contains("false_positive_analysis", script, StringComparison.Ordinal);
-        Assert.Contains("kovetkezo fejlesztesi celpont", script, StringComparison.Ordinal);
+        Assert.Contains("$benignBaseline.total_benign_scenarios", script, StringComparison.Ordinal);
+        Assert.Contains("$benignBaseline.false_positive_warnings", script, StringComparison.Ordinal);
+        Assert.Contains("$benignBaseline.false_positive_blocks", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("kovetkezo fejlesztesi celpont", script, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -624,13 +625,13 @@ public sealed class ScriptArchiveTests
     }
 
     [Fact]
-    public void ExportThesisPackageScript_TreatsRunMetadataAsOptionalForLogsRoot()
+    public void ExportThesisPackageScript_UsesValidatedSourceMetadata()
     {
         var script = File.ReadAllText(FindScript("export_thesis_package.ps1"));
 
-        Assert.Contains("$isLogsRootInput", script, StringComparison.Ordinal);
-        Assert.Contains("$isRunArchiveInput", script, StringComparison.Ordinal);
-        Assert.Contains("run_metadata.json was auto-created", script, StringComparison.Ordinal);
+        Assert.Contains("$runMetadata = Initialize-MeasurementExportScope -SourceDirectory $sourceDirectory -RequestedMeasurementId $MeasurementId", script, StringComparison.Ordinal);
+        Assert.Contains("$MeasurementId = [string]$runMetadata.measurement_id", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("-CreateIfMissing", script, StringComparison.Ordinal);
         Assert.Contains("Measurement ID:", script, StringComparison.Ordinal);
         Assert.DoesNotContain("Run ID will be n/a", script, StringComparison.Ordinal);
     }
@@ -641,7 +642,8 @@ public sealed class ScriptArchiveTests
         var script = File.ReadAllText(FindScript("export_thesis_package.ps1"));
 
         Assert.Contains("scenario_results", script, StringComparison.Ordinal);
-        Assert.Contains("| scenario | expected_result | allow_count | warn_count | block_count | test_passed |", script, StringComparison.Ordinal);
+        Assert.Contains("| Forgatókönyv | Engedélyezés | Figyelmeztetés | Blokkolási döntés | Eredmény |", script, StringComparison.Ordinal);
+        Assert.Contains("$row.evaluation_status", script, StringComparison.Ordinal);
     }
 
     private static string FindScript(string scriptName)

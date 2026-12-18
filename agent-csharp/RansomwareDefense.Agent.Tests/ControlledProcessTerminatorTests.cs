@@ -1,13 +1,15 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using RansomwareDefense.Agent.Response;
+using RansomwareDefense.SafeSimulator;
 using Xunit;
 
 namespace RansomwareDefense.Agent.Tests;
 
+[Collection(nameof(ControllerTestWorkspace))]
 public sealed class ControlledProcessTerminatorTests : IDisposable
 {
-    private readonly string _tempDirectory = Path.Combine(Path.GetTempPath(), $"rd-controlled-termination-{Guid.NewGuid():N}");
+    private readonly ControllerTestWorkspace _workspace = new();
 
     [Fact]
     public void Evaluate_AllowsSafeWorker_WhenControlledTerminationDemoIsEnabled()
@@ -35,8 +37,7 @@ public sealed class ControlledProcessTerminatorTests : IDisposable
     [Fact]
     public async Task Evaluate_LoadsSafeWorkerProcessIdFromControlledWorkerState_ForFileActivityBlock()
     {
-        var statePath = Path.Combine(_tempDirectory, "controlled_worker_state.json");
-        Directory.CreateDirectory(_tempDirectory);
+        var statePath = Path.Combine(_workspace.RunDirectory, "controlled_worker_state.json");
         await File.WriteAllTextAsync(
             statePath,
             """
@@ -132,7 +133,7 @@ public sealed class ControlledProcessTerminatorTests : IDisposable
         var statePath = await WriteControlledEncryptionWorkerStateAsync(
             processName: "RansomwareDefense.SafeWorker",
             executablePath: @"C:\repo\simulator\RansomwareDefense.SafeWorker\bin\Debug\net8.0\RansomwareDefense.SafeWorker.exe",
-            targetDirectory: @"C:\RansomwareDefenseTest",
+            targetDirectory: _workspace.TargetDirectory,
             safetyMarkerVerified: true);
         var terminator = CreateTerminator(
             new ResponseOptions
@@ -158,7 +159,7 @@ public sealed class ControlledProcessTerminatorTests : IDisposable
         var statePath = await WriteControlledEncryptionWorkerStateAsync(
             processName: "RansomwareDefense.SafeWorker",
             executablePath: @"C:\repo\simulator\RansomwareDefense.SafeWorker\bin\Debug\net8.0\RansomwareDefense.SafeWorker.exe",
-            targetDirectory: @"C:\RansomwareDefenseTest",
+            targetDirectory: _workspace.TargetDirectory,
             safetyMarkerVerified: true);
         var terminator = CreateTerminator(
             new ResponseOptions
@@ -186,7 +187,7 @@ public sealed class ControlledProcessTerminatorTests : IDisposable
         var statePath = await WriteControlledEncryptionWorkerStateAsync(
             processName: "notepad",
             executablePath: @"C:\Windows\System32\notepad.exe",
-            targetDirectory: @"C:\RansomwareDefenseTest",
+            targetDirectory: _workspace.TargetDirectory,
             safetyMarkerVerified: true);
         var terminator = CreateTerminator(
             new ResponseOptions
@@ -212,7 +213,7 @@ public sealed class ControlledProcessTerminatorTests : IDisposable
         var statePath = await WriteControlledEncryptionWorkerStateAsync(
             processName: "RansomwareDefense.SafeWorker",
             executablePath: @"C:\repo\simulator\RansomwareDefense.SafeWorker\bin\Debug\net8.0\RansomwareDefense.SafeWorker.exe",
-            targetDirectory: @"C:\Users\KomPhone\Documents",
+            targetDirectory: _workspace.RunDirectory,
             safetyMarkerVerified: true);
         var terminator = CreateTerminator(
             new ResponseOptions
@@ -238,7 +239,7 @@ public sealed class ControlledProcessTerminatorTests : IDisposable
         var statePath = await WriteControlledEncryptionWorkerStateAsync(
             processName: "RansomwareDefense.SafeWorker",
             executablePath: @"C:\temp\RansomwareDefense.SafeWorker.exe",
-            targetDirectory: @"C:\RansomwareDefenseTest",
+            targetDirectory: _workspace.TargetDirectory,
             safetyMarkerVerified: true);
         var terminator = CreateTerminator(
             new ResponseOptions
@@ -254,18 +255,13 @@ public sealed class ControlledProcessTerminatorTests : IDisposable
         var result = terminator.Evaluate("FILE_ACTIVITY_HEURISTIC", null, "file_activity_window");
 
         Assert.False(result.TerminationAllowed);
-        Assert.Contains("SafeWorker test binary", result.TerminationReason);
+        Assert.Equal(@"C:\temp\RansomwareDefense.SafeWorker.exe", result.TargetProcessPath);
+        Assert.Contains("allowed controlled test binary", result.TerminationReason);
     }
 
-    public void Dispose()
-    {
-        if (Directory.Exists(_tempDirectory))
-        {
-            Directory.Delete(_tempDirectory, recursive: true);
-        }
-    }
+    public void Dispose() => _workspace.Dispose();
 
-    private static ControlledProcessTerminator CreateTerminator(
+    private ControlledProcessTerminator CreateTerminator(
         ResponseOptions responseOptions,
         string? controlledWorkerStatePath = null,
         string? controlledEncryptionWorkerStatePath = null,
@@ -275,6 +271,7 @@ public sealed class ControlledProcessTerminatorTests : IDisposable
             Options.Create(new AgentOptions
             {
                 Profile = profile,
+                TargetDirectory = _workspace.TargetDirectory,
                 DryRun = responseOptions.DryRun,
                 ControlledWorkerStatePath = controlledWorkerStatePath ?? @"logs\controlled_worker_state.json",
                 ControlledEncryptionWorkerStatePath = controlledEncryptionWorkerStatePath ?? @"logs\controlled_encryption_worker_state.json",
@@ -289,8 +286,7 @@ public sealed class ControlledProcessTerminatorTests : IDisposable
         string targetDirectory,
         bool safetyMarkerVerified)
     {
-        var statePath = Path.Combine(_tempDirectory, "controlled_encryption_worker_state.json");
-        Directory.CreateDirectory(_tempDirectory);
+        var statePath = Path.Combine(_workspace.RunDirectory, "controlled_encryption_worker_state.json");
         await File.WriteAllTextAsync(
             statePath,
             $$"""
@@ -308,16 +304,9 @@ public sealed class ControlledProcessTerminatorTests : IDisposable
         return statePath;
     }
 
-    private static void EnsureSafetyMarker()
+    private void EnsureSafetyMarker()
     {
-        Directory.CreateDirectory(@"C:\RansomwareDefenseTest");
-        var markerPath = @"C:\RansomwareDefenseTest\.ransomware_defense_test_marker";
-        if (File.Exists(markerPath))
-        {
-            return;
-        }
-
-        File.WriteAllText(markerPath, "test marker");
+        File.WriteAllText(Path.Combine(_workspace.TargetDirectory, SafeSimulatorRunner.SafetyMarkerFileName), "test marker");
     }
 
     private static string JsonEscape(string value)

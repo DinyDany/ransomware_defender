@@ -8,7 +8,7 @@ namespace RansomwareDefense.SafeSimulator;
 
 public sealed class SafeSimulatorRunner
 {
-    public const string DefaultTargetDirectory = @"C:\RansomwareDefenseTest";
+    public const string DefaultTargetDirectory = RansomwareDefense.Measurements.MeasurementTestDirectory.DefaultPath;
     public const string SafetyMarkerFileName = ".ransomware_defense_test_marker";
     public const string EncryptedExtension = ".enc.test";
     public const string AdvancedEncryptedExtension = ".lockedtest";
@@ -24,6 +24,7 @@ public sealed class SafeSimulatorRunner
     private readonly string _targetDirectory;
     private readonly string _summaryDirectory;
     private readonly string _eventsLogPath;
+    private readonly string _scenarioEventsLogPath;
     private readonly string _scenarioContextPath;
     private readonly string _measurementContextPath;
     private readonly string _controlledWorkerStatePath;
@@ -46,11 +47,13 @@ public sealed class SafeSimulatorRunner
         int advancedSimulationFileCount = ControlledEncryptionFileCount,
         TimeSpan? controlledEncryptionWorkerDelay = null,
         TimeSpan? advancedSimulationWorkerDelay = null,
-        TimeSpan? operationDelay = null)
+        TimeSpan? operationDelay = null,
+        string? scenarioEventsLogPath = null)
     {
         _targetDirectory = ValidateTargetDirectory(targetDirectory);
         _summaryDirectory = summaryDirectory;
         _eventsLogPath = eventsLogPath;
+        _scenarioEventsLogPath = scenarioEventsLogPath ?? eventsLogPath;
         _scenarioContextPath = Path.Combine(
             Path.GetDirectoryName(Path.GetFullPath(eventsLogPath)) ?? "logs",
             "current_scenario_context.json");
@@ -92,6 +95,7 @@ public sealed class SafeSimulatorRunner
     {
         Directory.CreateDirectory(_targetDirectory);
         var markerPath = GetSafetyMarkerPath();
+        RansomwareDefense.Measurements.MeasurementTestDirectory.RejectReparsePoints(markerPath);
         await File.WriteAllTextAsync(
             markerPath,
             "RansomwareDefense controlled test directory marker. This directory is reserved for safe simulator data only."
@@ -154,13 +158,22 @@ public sealed class SafeSimulatorRunner
             }
         }
 
+        // Bind only to the worker that produced this exact restore set.
+        string? restoreMeasurementId = null;
+        if (File.Exists(_controlledEncryptionWorkerStatePath))
+        {
+            using var state = JsonDocument.Parse(await File.ReadAllTextAsync(_controlledEncryptionWorkerStatePath, cancellationToken));
+            if (state.RootElement.TryGetProperty("run_id", out var run) && run.GetString() == metadata.RunId
+                && state.RootElement.TryGetProperty("measurement_id", out var measurement))
+                restoreMeasurementId = measurement.GetString();
+        }
         var report = new ControlledEncryptionRestoreReport(
             metadata.RunId,
             restored,
             failed,
             failed == 0 && restored == metadata.EncryptedFiles.Count,
             checkedAt,
-            Path.GetFullPath(_restoreReportPath));
+            Path.GetFullPath(_restoreReportPath), restoreMeasurementId);
         await WriteJsonAsync(_restoreReportPath, report, cancellationToken);
         return report;
     }
@@ -186,7 +199,9 @@ public sealed class SafeSimulatorRunner
         var runId = $"{startedAt:yyyyMMddHHmmssfff}_{plan.Name}";
         var measurementContext = await TryReadMeasurementContextAsync(cancellationToken);
         await WriteScenarioContextAsync(plan, runId, startedAt, cancellationToken);
-        if (string.Equals(plan.Name, "controlled-termination-demo", StringComparison.OrdinalIgnoreCase))
+        var ownsMeasurement = measurementContext is null &&
+            string.Equals(plan.Name, "controlled-termination-demo", StringComparison.OrdinalIgnoreCase);
+        if (ownsMeasurement)
         {
             await WriteMeasurementContextAsync(plan, runId, startedAt, null, cancellationToken);
             measurementContext ??= new MeasurementContext(
@@ -201,6 +216,7 @@ public sealed class SafeSimulatorRunner
             {
                 scenario = plan.Name,
                 run_id = runId,
+                simulator_process_id = Environment.ProcessId,
                 measurement_id = measurementContext?.MeasurementId,
                 measurement_name = measurementContext?.MeasurementName,
                 measurement_type = measurementContext?.MeasurementType,
@@ -217,6 +233,7 @@ public sealed class SafeSimulatorRunner
             measurementContext,
             cancellationToken);
 
+        EnsurePathInsideTarget(context.RunDirectory);
         Directory.CreateDirectory(context.RunDirectory);
         var worker = await ExecuteScenarioAsync(context);
         var encryptionResult = context.ControlledEncryptionResult;
@@ -246,6 +263,7 @@ public sealed class SafeSimulatorRunner
             worker?.ControlledWorkerStatePath)
         {
             MeasurementId = measurementContext?.MeasurementId,
+            SimulatorProcessId = Environment.ProcessId,
             MeasurementName = measurementContext?.MeasurementName,
             MeasurementType = measurementContext?.MeasurementType,
             SafetyMarkerVerified = encryptionResult?.SafetyMarkerVerified,
@@ -276,7 +294,7 @@ public sealed class SafeSimulatorRunner
             },
             cancellationToken);
         await MarkScenarioContextFinishedAsync(plan, runId, startedAt, finishedAt, cancellationToken);
-        if (string.Equals(plan.Name, "controlled-termination-demo", StringComparison.OrdinalIgnoreCase))
+        if (ownsMeasurement)
         {
             await WriteMeasurementContextAsync(plan, runId, startedAt, finishedAt, cancellationToken);
         }
@@ -287,14 +305,14 @@ public sealed class SafeSimulatorRunner
     public static string ValidateTargetDirectory(string targetDirectory)
     {
         var fullPath = Path.GetFullPath(targetDirectory.Trim());
-        var allowedPath = Path.GetFullPath(DefaultTargetDirectory);
+        var allowedPath = Path.GetFullPath(RansomwareDefense.Measurements.MeasurementTestDirectory.GetPath());
         if (!string.Equals(
                 TrimTrailingSeparator(fullPath),
                 TrimTrailingSeparator(allowedPath),
                 StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
-                $"SafeSimulator can only use the configured test directory: {DefaultTargetDirectory}");
+                $"SafeSimulator can only use the configured test directory: {allowedPath}");
         }
 
         return allowedPath;
@@ -341,8 +359,7 @@ public sealed class SafeSimulatorRunner
                 return await RunControlledRealEncryptionAsync(context);
             case "controlled-ransomware-like-advanced":
             case "advanced-ransomware-like":
-                await RunAdvancedRansomwareLikeAsync(context);
-                return null;
+                return await RunAdvancedRansomwareLikeAsync(context);
             case "controlled-termination-demo":
                 return await RunControlledTerminationDemoAsync(context);
             default:
@@ -698,7 +715,7 @@ public sealed class SafeSimulatorRunner
             true,
             metadataPath,
             EncryptedExtension,
-            "Controlled defensive test: AES encryption was used only on simulator-created files under C:\\RansomwareDefenseTest; restore metadata was written locally.");
+            "Controlled defensive test: AES encryption was used only on simulator-created files in the measurement test directory. Restore metadata was written locally.");
 
         return new WorkerRunResult(
             process.Id,
@@ -769,7 +786,7 @@ public sealed class SafeSimulatorRunner
             _controlledWorkerStatePath);
     }
 
-    private async Task RunAdvancedRansomwareLikeAsync(ScenarioContext context)
+    private async Task<WorkerRunResult> RunAdvancedRansomwareLikeAsync(ScenarioContext context)
     {
         VerifyControlledEncryptionSafety();
         Directory.CreateDirectory(_advancedSimulationMetadataDirectory);
@@ -913,6 +930,8 @@ public sealed class SafeSimulatorRunner
             null);
         await WriteJsonAsync(reportPath, report, context.CancellationToken);
         context.AdvancedSimulationReport = report;
+        return new WorkerRunResult(process.Id, "RansomwareDefense.SafeWorker", startedAt, workerPath,
+            startedAt, process.ExitCode, process.ExitCode != 0, _controlledEncryptionWorkerStatePath);
     }
 
     private async Task<(int Restored, int Failed, int Deleted)> RestoreAdvancedEncryptedFilesAsync(
@@ -1069,7 +1088,10 @@ public sealed class SafeSimulatorRunner
 
     private static string FindSafeWorkerExecutable()
     {
-        foreach (var root in CandidateRoots())
+        var roots = RansomwareDefense.Measurements.MeasurementTestDirectory.IsControllerRun
+            ? new[] { Directory.GetCurrentDirectory() }
+            : CandidateRoots();
+        foreach (var root in roots)
         {
             var candidate = Path.Combine(
                 root,
@@ -1185,6 +1207,7 @@ public sealed class SafeSimulatorRunner
     {
         ValidateTargetDirectory(_targetDirectory);
         var markerPath = GetSafetyMarkerPath();
+        RansomwareDefense.Measurements.MeasurementTestDirectory.RejectReparsePoints(markerPath);
         if (!File.Exists(markerPath))
         {
             throw new InvalidOperationException(
@@ -1200,6 +1223,7 @@ public sealed class SafeSimulatorRunner
         {
             throw new InvalidOperationException("Controlled encryption path escaped the configured test directory.");
         }
+        RansomwareDefense.Measurements.MeasurementTestDirectory.RejectReparsePoints(fullPath);
     }
 
     private static byte[] EncryptAes(byte[] plainBytes, byte[] key, byte[] iv)
@@ -1472,7 +1496,7 @@ public sealed class SafeSimulatorRunner
         object payload,
         CancellationToken cancellationToken)
     {
-        var eventsPath = Path.GetFullPath(_eventsLogPath);
+        var eventsPath = Path.GetFullPath(_scenarioEventsLogPath);
         var directory = Path.GetDirectoryName(eventsPath);
         if (!string.IsNullOrWhiteSpace(directory))
         {
@@ -1588,6 +1612,9 @@ public sealed record SimulatorRunSummary(
 {
     [JsonPropertyName("measurement_id")]
     public string? MeasurementId { get; init; }
+
+    [JsonPropertyName("simulator_process_id")]
+    public int SimulatorProcessId { get; init; }
 
     [JsonPropertyName("measurement_name")]
     public string? MeasurementName { get; init; }
@@ -1733,7 +1760,8 @@ public sealed record ControlledEncryptionRestoreReport(
     [property: JsonPropertyName("failed_restores")] int FailedRestores,
     [property: JsonPropertyName("restore_successful")] bool RestoreSuccessful,
     [property: JsonPropertyName("checked_at")] DateTimeOffset CheckedAt,
-    [property: JsonPropertyName("report_path")] string ReportPath);
+    [property: JsonPropertyName("report_path")] string ReportPath,
+    [property: JsonPropertyName("measurement_id")] string? MeasurementId = null);
 
 public sealed record AdvancedEncryptedFileMetadata(
     [property: JsonPropertyName("original_path")] string OriginalPath,

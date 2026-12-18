@@ -28,6 +28,6 @@
       31
     ]
   ],
-  "threshold_report_path": "C:\\Users\\KomPhone\\Documents\\GitHub\\ransomware_defender\\ml-python\\reports\\file_activity_threshold_evaluation.csv",
+  "threshold_report_path": "ml-python/reports/file_activity_threshold_evaluation.csv",
   "notes": "Threshold evaluation for the defensive file-activity-window prototype model."
 }

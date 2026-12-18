@@ -6,4 +6,8 @@
     <Nullable>enable</Nullable>
     <RootNamespace>RansomwareDefense.SafeSimulator</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\config\MeasurementTestDirectory.cs" />
+    <ProjectReference Include="..\RansomwareDefense.SafeWorker\RansomwareDefense.SafeWorker.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
 </Project>

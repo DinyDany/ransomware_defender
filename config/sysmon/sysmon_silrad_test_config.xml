@@ -4,7 +4,7 @@
 
   Purpose:
   - Enable runtime event coverage needed for SILRAD Sysmon ML validation.
-  - Focus noisy file logging on C:\RansomwareDefenseTest.
+  - Focus file logging on the standalone test directory and isolated controller runs.
   - Support thesis/demo measurements, not production hardening.
 
   This is intentionally small and measurement-oriented. Review before applying.
@@ -36,11 +36,13 @@
     <!-- Event ID 11: File Create. Critical for controlled encryption coverage. -->
     <FileCreate onmatch="include">
       <TargetFilename condition="begin with">C:\RansomwareDefenseTest\</TargetFilename>
+      <TargetFilename condition="contains all">\artifacts\controller_measurements\;\test-files\</TargetFilename>
     </FileCreate>
 
     <!-- Event ID 23: File Delete. Critical for file-operation coverage when deletes occur. -->
     <FileDelete onmatch="include">
       <TargetFilename condition="begin with">C:\RansomwareDefenseTest\</TargetFilename>
+      <TargetFilename condition="contains all">\artifacts\controller_measurements\;\test-files\</TargetFilename>
     </FileDelete>
 
     <!-- Event IDs 12/13/14: Registry events. Focused on the project name to avoid broad registry logging. -->

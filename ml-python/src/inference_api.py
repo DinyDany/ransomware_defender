@@ -32,10 +32,20 @@ from features import (  # noqa: E402
     load_feature_columns,
 )
 from predict_silrad_csv import load_recommended_threshold  # noqa: E402
+from process_event_features import REPRESENTATION  # noqa: E402
+from process_event_inference import ProcessEventModelState  # noqa: E402
+from process_model_registry import MODEL_ENV, DEFAULT_MODEL  # noqa: E402
+from process_event_sequence import REPRESENTATION as SEQUENCE_REPRESENTATION  # noqa: E402
 
 
 class PredictRequest(BaseModel):
     features: dict[str, Any]
+
+
+class ProcessEventPredictRequest(BaseModel):
+    features: dict[str, float] | None = None
+    schema_hash: str
+    events: list[int] | None = None
 
 
 class FileActivityPredictRequest(BaseModel):
@@ -87,11 +97,13 @@ class ModelState:
 
 
 state = ModelState()
+process_event_state = ProcessEventModelState(SEQUENCE_REPRESENTATION)
 app = FastAPI(title="Ransomware Defense SILRAD Inference API")
 predict_semaphore = asyncio.Semaphore(int(os.getenv("RANSOMWARE_DEFENSE_API_MAX_CONCURRENT_PREDICT", "8")))
 
 
 def load_model_artifacts() -> None:
+    process_event_state.load_selected(SRC_DIR.parents[1], os.getenv(MODEL_ENV, DEFAULT_MODEL))
     try:
         state.model = joblib.load(DEFAULT_MODEL_PATH)
         state.preprocessor = joblib.load(DEFAULT_PREPROCESSOR_PATH)
@@ -130,13 +142,18 @@ def startup() -> None:
 
 
 @app.get("/health")
-def health() -> dict[str, object]:
+def health(representation: str | None = None) -> dict[str, object]:
+    if representation in (REPRESENTATION, SEQUENCE_REPRESENTATION):
+        return {"status": "ok" if process_event_state.model_loaded else "unavailable",
+                **process_event_state.info()}
     return {
         "status": "ok",
         "model_loaded": state.model_loaded,
         "feature_count": len(state.feature_columns),
         "recommended_threshold": state.recommended_threshold,
         "load_error": state.load_error,
+        "process_event_model_loaded": process_event_state.model_loaded,
+        "process_event_load_error": process_event_state.load_error,
         "file_activity_model_loaded": state.file_activity_model_loaded,
         "file_activity_feature_count": len(state.file_activity_feature_columns),
         "file_activity_threshold": state.file_activity_threshold,
@@ -145,7 +162,9 @@ def health() -> dict[str, object]:
 
 
 @app.get("/model-info")
-def model_info() -> dict[str, object]:
+def model_info(representation: str | None = None) -> dict[str, object]:
+    if representation in (REPRESENTATION, SEQUENCE_REPRESENTATION):
+        return process_event_state.info()
     return {
         "silrad_model_loaded": state.model_loaded,
         "model_path": str(DEFAULT_MODEL_PATH),
@@ -158,6 +177,8 @@ def model_info() -> dict[str, object]:
         "model_type": type(state.model).__name__ if state.model is not None else "unloaded",
         "using_mock_model": False,
         "fallback_enabled": False,
+        "process_event_model_loaded": process_event_state.model_loaded,
+        "process_event_load_error": process_event_state.load_error,
         "loaded_at": state.loaded_at,
         "expected_input_columns": state.feature_columns,
         "load_error": state.load_error,
@@ -168,6 +189,20 @@ def model_info() -> dict[str, object]:
         "file_activity_feature_count": len(state.file_activity_feature_columns),
         "file_activity_load_error": state.file_activity_load_error,
     }
+
+
+@app.post("/predict-process-events")
+async def predict_process_events(request: ProcessEventPredictRequest) -> dict[str, object]:
+    started = time.perf_counter()
+    try:
+        async with predict_semaphore:
+            result = await asyncio.to_thread(process_event_state.predict, request.features, request.schema_hash, request.events)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    result["prediction_latency_ms"] = round((time.perf_counter() - started) * 1000, 3)
+    return result
 
 
 @app.post("/predict")

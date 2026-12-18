@@ -2,13 +2,15 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using RansomwareDefense.Agent.Features;
 using RansomwareDefense.Agent.Monitoring;
+using Microsoft.Extensions.Options;
 
 namespace RansomwareDefense.Agent.Health;
 
 public sealed class DefaultHealthDependencyProbe(
     FeatureColumnProvider featureColumnProvider,
-    ILogger<DefaultHealthDependencyProbe> logger) : IHealthDependencyProbe
+    ILogger<DefaultHealthDependencyProbe> logger, IOptions<AgentOptions>? options = null) : IHealthDependencyProbe
 {
+    private readonly ProcessEventSchema _schema = options is null ? ProcessEventSchema.Default : ProcessEventSchema.For(options.Value.Model);
     private static readonly HttpClient HttpClient = new()
     {
         Timeout = TimeSpan.FromSeconds(3)
@@ -32,6 +34,13 @@ public sealed class DefaultHealthDependencyProbe(
             var status = document.RootElement.TryGetProperty("status", out var statusElement)
                 ? statusElement.GetString() ?? "ok"
                 : "ok";
+            if (new Uri(restEndpoint).AbsolutePath.TrimEnd('/') == "/predict-process-events"
+                && (!document.RootElement.TryGetProperty("model_loaded", out var loaded) || !loaded.GetBoolean()
+                    || !document.RootElement.TryGetProperty("input_representation", out var representation)
+                    || representation.GetString() != _schema.RepresentationName
+                    || !document.RootElement.TryGetProperty("schema_hash", out var schemaHash)
+                    || schemaHash.GetString() != _schema.Hash))
+                return new PythonApiHealthResult(false, "model_unavailable", "SILRAD process event model is missing or incompatible.");
             return new PythonApiHealthResult(true, status);
         }
         catch (Exception exception)
@@ -84,13 +93,14 @@ public sealed class DefaultHealthDependencyProbe(
         }
     }
 
-    private static Uri BuildHealthUri(string restEndpoint)
+    private Uri BuildHealthUri(string restEndpoint)
     {
         var endpoint = new Uri(restEndpoint);
         return new UriBuilder(endpoint)
         {
             Path = "/health",
-            Query = string.Empty
+            Query = endpoint.AbsolutePath.TrimEnd('/') == "/predict-process-events"
+                ? $"representation={_schema.RepresentationName}" : string.Empty
         }.Uri;
     }
 }

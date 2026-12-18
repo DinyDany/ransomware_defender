@@ -12,7 +12,7 @@ namespace RansomwareDefense.Agent.Tests;
 public sealed class SysmonDecisionPayloadTests
 {
     [Fact]
-    public void SysmonFeatureDictionary_CanProduceMockFallbackDecisionPayload()
+    public void SysmonFeatureDictionary_ReportsUnavailableModelWithoutFabricatingProbability()
     {
         var mapper = new SysmonFeatureMapper(new FeatureColumnProvider(
             Options.Create(new AgentOptions()),
@@ -45,9 +45,14 @@ public sealed class SysmonDecisionPayloadTests
 
         Assert.Equal(4, features.Count);
         Assert.DoesNotContain("class", features.Keys);
-        Assert.Contains("\"source\":\"MOCK_SCORER\"", json);
+        Assert.Contains("\"source\":\"SILRAD_REST_UNAVAILABLE\"", json);
         Assert.Contains("\"primary_detection_model\":\"SILRAD Sysmon ML model\"", json);
-        Assert.Contains("\"ml_decision_source\":\"MOCK_SCORER\"", json);
+        Assert.Contains("\"ml_decision_source\":\"SILRAD_REST_UNAVAILABLE\"", json);
+        Assert.Contains("\"final_decision_source\":\"SILRAD_REST_UNAVAILABLE\"", json);
+        Assert.Contains("\"model_scorer\":\"REST_UNAVAILABLE\"", json);
+        Assert.Contains("\"silrad_model_loaded\":false", json);
+        Assert.Contains("\"silrad_using_mock_model\":false", json);
+        Assert.Contains("\"ml_probability\":null", json);
         Assert.Contains("\"eventCode\":1", json);
         Assert.Contains("\"eventType\":\"Process Create\"", json);
         Assert.Contains("\"image\":\"C:\\\\Tools\\\\demo.exe\"", json);

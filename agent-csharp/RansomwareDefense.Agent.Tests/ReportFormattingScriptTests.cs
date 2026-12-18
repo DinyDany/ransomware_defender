@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Xunit;
 
 namespace RansomwareDefense.Agent.Tests;
@@ -96,347 +95,155 @@ public sealed class ReportFormattingScriptTests
         Assert.Equal("05/11/2026 17:07:20", output.Trim());
     }
 
+    private const string MeasurementId = "20260511_150700_demosafe_metadata_validation";
+    private const string MeasurementName = "DemoSafe metadata validation";
+    private const string CreatedAt = "2026-05-11T15:06:55Z";
+    private const string StartedAt = "2026-05-11T15:07:00Z";
+    private const string FinishedAt = "2026-05-11T15:08:40Z";
+
+    private static string LocalTime(string iso, string format = "MM/dd/yyyy HH:mm:ss") =>
+        DateTimeOffset.Parse(iso, CultureInfo.InvariantCulture).ToLocalTime().ToString(format, CultureInfo.InvariantCulture);
+
     [Fact]
-    public void ExportDashboardScript_GeneratedAtHeaderIsHumanReadable()
+    public void ExportDashboardScript_RecordsExportTimeInManifestAndShowsMeasurementTime()
     {
-        using var workspace = TemporaryWorkspace.Create();
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "health_status.json"),
-            """{"timestamp":"2026-05-11T15:07:13Z","overall_status":"healthy"}""");
+        using var workspace = TemporaryWorkspace.Measurement();
+        workspace.WriteReport("health_status.json", new { timestamp = IsoTimestamp, overall_status = "healthy" });
 
-        var outputPath = Path.Combine(workspace.OutputDirectory, "dashboard.html");
-        RunPowerShell(
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            FindScript("export_dashboard.ps1"),
-            "-InputDirectory",
-            workspace.InputDirectory,
-            "-OutputFile",
-            outputPath);
+        var before = DateTimeOffset.UtcNow;
+        var html = workspace.ExportDashboard();
+        var after = DateTimeOffset.UtcNow;
 
-        var html = File.ReadAllText(outputPath);
-        var generatedAt = Regex.Match(html, @"Generated at: (?<value>[^<]+)</span>").Groups["value"].Value;
-
-        Assert.Matches(@"^\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}$", generatedAt);
-        Assert.DoesNotContain('T', generatedAt);
-        Assert.DoesNotContain('Z', generatedAt);
-        Assert.Contains("Health check time</div><div class=\"value compact\">05/11/2026", html);
+        var generated = workspace.Manifest.GetProperty("generated_at").GetDateTimeOffset();
+        Assert.Equal(TimeSpan.Zero, generated.Offset);
+        Assert.InRange(generated, before, after);
+        Assert.Equal("included", workspace.ReportStatus("health_status.json"));
+        Assert.Contains(LocalTime(StartedAt), html);
+        Assert.DoesNotContain("Generated at:", html);
     }
 
     [Fact]
     public void ExportDashboardScript_HeaderDatesUseHumanLocalFormat()
     {
-        using var workspace = TemporaryWorkspace.Create();
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "run_metadata.json"),
-            """
-            {
-              "measurement_id": "measurement-1",
-              "measurement_name": "Timestamp validation",
-              "measurement_type": "Metadata validation",
-              "status": "completed",
-              "created_at": "2026-05-14T20:40:00Z",
-              "started_at": "2026-05-14T20:42:33Z",
-              "finished_at": "2026-05-14T20:44:13Z",
-              "duration_seconds": 100
-            }
-            """);
-        var outputPath = Path.Combine(workspace.OutputDirectory, "dashboard.html");
+        using var workspace = TemporaryWorkspace.Measurement();
 
-        RunPowerShell(
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            FindScript("export_dashboard.ps1"),
-            "-InputDirectory",
-            workspace.InputDirectory,
-            "-OutputFile",
-            outputPath);
+        var html = workspace.ExportDashboard();
 
-        var html = File.ReadAllText(outputPath);
-        Assert.Matches(@"Generated at: \d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}", html);
-        Assert.Matches(@"Created at: \d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}", html);
-        Assert.Matches(@"Started at: \d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}", html);
-        Assert.Matches(@"Finished at: \d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}", html);
-        Assert.DoesNotContain("T20:42:33Z", html);
+        Assert.Contains($"<span>{LocalTime(StartedAt)} – {LocalTime(FinishedAt, "HH:mm:ss")}</span>", html);
+        Assert.Contains("<span>(100s)</span>", html);
+        Assert.DoesNotContain(StartedAt, html);
+        Assert.DoesNotContain(FinishedAt, html);
     }
 
     [Fact]
     public void ExportThesisPackageScript_StartedAndFinishedUseSameLocalFormatter()
     {
-        using var workspace = TemporaryWorkspace.Create();
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "run_metadata.json"),
-            """
-            {
-              "measurement_id": "measurement-1",
-              "measurement_name": "Timestamp validation",
-              "measurement_type": "Metadata validation",
-              "status": "completed",
-              "created_at": "2026-05-14T20:40:00Z",
-              "started_at": "2026-05-14T20:42:33Z",
-              "finished_at": "2026-05-14T20:44:13Z",
-              "duration_seconds": 100
-            }
-            """);
+        using var workspace = TemporaryWorkspace.Measurement();
 
-        RunPowerShell(
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            FindScript("export_thesis_package.ps1"),
-            "-InputDirectory",
-            workspace.InputDirectory,
-            "-OutputDirectory",
-            workspace.OutputDirectory);
+        var summary = workspace.ExportPackage();
 
-        var summary = File.ReadAllText(Path.Combine(workspace.OutputDirectory, "thesis_measurement_summary.md"));
-        Assert.Matches(@"- Export ideje: \d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}", summary);
-        Assert.Matches(@"- Created at: \d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}", summary);
-        Assert.Matches(@"- Started at: \d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}", summary);
-        Assert.Matches(@"- Finished at: \d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}", summary);
-        Assert.DoesNotContain("2026-05-14T20:42:33Z", summary);
+        Assert.Equal(CreatedAt, JsonSerializer.Deserialize<JsonElement>(
+            File.ReadAllBytes(Path.Combine(workspace.OutputDirectory, "run_metadata.json"))).GetProperty("created_at").GetString());
+        Assert.Contains($"- Kezdés – {LocalTime(StartedAt)}", summary);
+        Assert.Contains($"- Befejezés – {LocalTime(FinishedAt)}", summary);
+        Assert.DoesNotContain(StartedAt, summary);
     }
 
     [Fact]
-    public void ExportDashboardScript_HeaderContainsMeasurementIdAndCreatesRunMetadata()
+    public void ExportDashboardScript_UsesArchivedMetadataWithoutChangingSource()
     {
-        using var workspace = TemporaryWorkspace.Create();
-        var outputPath = Path.Combine(workspace.OutputDirectory, "dashboard.html");
+        using var workspace = TemporaryWorkspace.Measurement();
+        var metadata = File.ReadAllBytes(workspace.MetadataPath);
 
-        RunPowerShell(
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            FindScript("export_dashboard.ps1"),
-            "-InputDirectory",
-            workspace.InputDirectory,
-            "-OutputFile",
-            outputPath,
-            "-MeasurementName",
-            "DemoSafe metadata validation",
-            "-MeasurementType",
-            "Metadata validation",
-            "-MeasurementId",
-            "20260514_143000_demosafe_metadata_validation");
+        var html = workspace.ExportDashboard();
 
-        var html = File.ReadAllText(outputPath);
-        Assert.Contains("Measurement ID: 20260514_143000_demosafe_metadata_validation", html);
-        Assert.Contains("Measurement: DemoSafe metadata validation", html);
-        Assert.Contains("Measurement status: initialized", html);
-        Assert.True(File.Exists(Path.Combine(workspace.InputDirectory, "run_metadata.json")));
+        Assert.Contains($"<h1>{MeasurementName}</h1>", html);
+        Assert.Contains($"Export source: logs/runs/{MeasurementId}", html.Replace('\\', '/'));
+        Assert.Equal(MeasurementId, workspace.Manifest.GetProperty("measurement_id").GetString());
+        Assert.Equal(metadata, File.ReadAllBytes(workspace.MetadataPath));
     }
 
     [Fact]
-    public void ExportThesisPackageScript_ExportTimeIsHumanReadable()
+    public void ExportThesisPackageScript_SeparatesExportAndHealthTimesFromMeasurement()
     {
-        using var workspace = TemporaryWorkspace.Create();
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "health_status.json"),
-            """{"timestamp":"2026-05-11T15:07:13Z","overall_status":"healthy"}""");
+        using var workspace = TemporaryWorkspace.Measurement();
+        workspace.WriteReport("health_status.json", new { timestamp = IsoTimestamp, overall_status = "healthy" });
 
-        RunPowerShell(
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            FindScript("export_thesis_package.ps1"),
-            "-InputDirectory",
-            workspace.InputDirectory,
-            "-OutputDirectory",
-            workspace.OutputDirectory);
-
-        var summary = File.ReadAllText(Path.Combine(workspace.OutputDirectory, "thesis_measurement_summary.md"));
-        var exportTime = Regex.Match(summary, @"^- Export ideje: (?<value>.+)$", RegexOptions.Multiline)
-            .Groups["value"]
-            .Value
-            .Trim();
-
-        Assert.Matches(@"^\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}$", exportTime);
-        Assert.DoesNotContain('T', exportTime);
-        Assert.DoesNotContain('Z', exportTime);
-        Assert.Contains("- Health timestamp: 05/11/2026", summary);
+        var before = DateTimeOffset.UtcNow;
+        var summary = workspace.ExportPackage();
+        var generated = workspace.Manifest.GetProperty("generated_at").GetDateTimeOffset();
+        Assert.InRange(generated, before, DateTimeOffset.UtcNow);
+        Assert.Equal("included", workspace.ReportStatus("health_status.json"));
+        var snapshot = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(Path.Combine(workspace.OutputDirectory, "health_status.json")));
+        Assert.Equal(IsoTimestamp, snapshot.GetProperty("timestamp").GetString());
+        Assert.DoesNotContain("Export ideje", summary);
+        Assert.DoesNotContain(LocalTime(IsoTimestamp), summary);
     }
 
     [Fact]
     public void ExportThesisPackageScript_WritesMeasurementIdentifiersWithoutRunIdNa()
     {
-        using var workspace = TemporaryWorkspace.Create();
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "test_evaluation_report.json"),
-            """
-            {
-              "generated_at": "2026-05-11T15:07:13Z",
-              "total_scenarios": 0,
-              "passed_scenarios": 0,
-              "failed_scenarios": 0,
-              "scenario_results": []
-            }
-            """);
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "detection_report.json"),
-            """{"measurement_id":"measurement-old","total_decisions":186,"allow_count":180,"warn_count":5,"block_count":1,"average_probability":0.9,"max_probability":0.99}""");
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "alert_report.json"),
-            """{"measurement_id":"measurement-old","alert_count":421,"medium_alert_count":261,"high_alert_count":160}""");
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "response_report.json"),
-            """{"measurement_id":"measurement-old","total_response_actions":160,"dry_run_actions":160,"real_actions":0}""");
-        File.WriteAllLines(
-            Path.Combine(workspace.InputDirectory, "events.jsonl"),
-            new[]
-            {
-                """{"timestamp":"2026-05-14T19:00:00Z","eventType":"response_decision","payload":{"measurement_id":"measurement-old","source":"FILE_ACTIVITY_HEURISTIC","decision":"block","risk_score":0.99}}""",
-                """{"timestamp":"2026-05-14T20:43:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.75}}"""
-            });
-        File.WriteAllLines(
-            Path.Combine(workspace.InputDirectory, "alerts.jsonl"),
-            new[]
-            {
-                """{"timestamp":"2026-05-14T19:00:00Z","measurement_id":"measurement-old","severity":"high","source":"FILE_ACTIVITY_HEURISTIC","decision":"block","risk_score":0.99,"ransomware_probability":null,"reason":"old","action":"old","image":null,"processId":null,"eventCode":null,"eventType":null}""",
-                """{"timestamp":"2026-05-14T20:43:01Z","severity":"medium","source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.75,"ransomware_probability":null,"reason":"current","action":"current","image":null,"processId":null,"eventCode":null,"eventType":null}"""
-            });
-        File.WriteAllLines(
-            Path.Combine(workspace.InputDirectory, "response_actions.jsonl"),
-            new[]
-            {
-                """{"timestamp":"2026-05-14T19:00:00Z","measurement_id":"measurement-old","source":"FILE_ACTIVITY_HEURISTIC","decision":"block","severity":"high","planned_action":"old","dryRun":true,"attempted_real_action":false,"real_action_result":"dry_run","termination_allowed":false,"termination_reason":"old","target_process_id":null,"target_process_name":null,"target_process_path":null,"reason":"old","image":null,"processId":null,"eventCode":null,"eventType":null,"risk_score":0.99,"ransomware_probability":null,"features":null}""",
-                """{"timestamp":"2026-05-14T20:43:01Z","source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","severity":"medium","planned_action":"current","dryRun":true,"attempted_real_action":false,"real_action_result":"dry_run","termination_allowed":false,"termination_reason":"current","target_process_id":null,"target_process_name":null,"target_process_path":null,"reason":"current","image":null,"processId":null,"eventCode":null,"eventType":null,"risk_score":0.75,"ransomware_probability":null,"features":null}"""
-            });
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "benign_baseline_report.json"),
-            """{"measurement_id":"measurement-old","total_benign_scenarios":99,"passed_benign_scenarios":99,"failed_benign_scenarios":0,"false_positive_blocks":0,"false_positive_warnings":0,"scenario_results":[]}""");
+        using var workspace = TemporaryWorkspace.Measurement();
+        var metadata = File.ReadAllBytes(workspace.MetadataPath);
 
-        RunPowerShell(
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            FindScript("export_thesis_package.ps1"),
-            "-InputDirectory",
-            workspace.InputDirectory,
-            "-OutputDirectory",
-            workspace.OutputDirectory,
-            "-MeasurementName",
-            "DemoSafe metadata validation",
-            "-MeasurementType",
-            "Metadata validation",
-            "-MeasurementId",
-            "20260514_143000_demosafe_metadata_validation");
+        var summary = workspace.ExportPackage();
 
-        var summary = File.ReadAllText(Path.Combine(workspace.OutputDirectory, "thesis_measurement_summary.md"));
-        Assert.Contains("## Mérési azonosítók", summary);
-        Assert.Contains("- Measurement ID: 20260514_143000_demosafe_metadata_validation", summary);
-        Assert.Contains("- Measurement status: initialized", summary);
-        Assert.Contains("- Started at:", summary);
-        Assert.Contains("- Finished at:", summary);
-        Assert.Contains("- Duration:", summary);
+        Assert.Contains("## Mérés", summary);
+        Assert.Contains($"- Azonosító – {MeasurementId}", summary);
+        Assert.StartsWith($"# {MeasurementName}", summary);
+        Assert.Contains("- Állapot – completed", summary);
+        Assert.Contains("- Időtartam – 100s", summary);
         Assert.DoesNotContain("Run ID: n/a", summary);
-        Assert.True(File.Exists(Path.Combine(workspace.InputDirectory, "run_metadata.json")));
+        Assert.Equal(metadata, File.ReadAllBytes(Path.Combine(workspace.OutputDirectory, "run_metadata.json")));
+        Assert.Equal(metadata, File.ReadAllBytes(workspace.MetadataPath));
     }
 
     [Fact]
-    public void ExportThesisPackageScript_DefaultOutputDirectoryContainsMeasurementId()
+    public void ExportThesisPackageScript_SeparateOutputDirectoryContainsMeasurementId()
     {
-        using var workspace = TemporaryWorkspace.Create();
+        using var workspace = TemporaryWorkspace.Measurement();
 
-        RunPowerShell(
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            FindScript("export_thesis_package.ps1"),
-            "-InputDirectory",
-            workspace.InputDirectory,
-            "-MeasurementName",
-            "DemoSafe metadata validation",
-            "-MeasurementType",
-            "Metadata validation",
-            "-MeasurementId",
-            "20260514_143000_demosafe_metadata_validation");
+        workspace.Export("export_thesis_package.ps1", "-CreateSeparateThesisExport");
 
-        var exportDirectory = Path.Combine(FindRepoRoot(), "logs", "thesis_exports", "20260514_143000_demosafe_metadata_validation");
-        try
-        {
-            Assert.True(Directory.Exists(exportDirectory));
-        }
-        finally
-        {
-            if (Directory.Exists(exportDirectory))
-            {
-                Directory.Delete(exportDirectory, recursive: true);
-            }
-        }
+        var exportDirectory = Path.Combine(workspace.LogsDirectory, "thesis_exports", MeasurementId);
+        Assert.True(File.Exists(Path.Combine(exportDirectory, "thesis_measurement_summary.md")));
+        Assert.True(File.Exists(Path.Combine(exportDirectory, "dashboard.html")));
+        Assert.False(File.Exists(Path.Combine(workspace.InputDirectory, "dashboard.html")));
     }
 
     [Fact]
     public void ExportDashboardScript_DoesNotMarkIrrelevantControlledReportMissing()
     {
-        using var workspace = TemporaryWorkspace.Create();
-        var outputPath = Path.Combine(workspace.OutputDirectory, "dashboard.html");
+        using var workspace = TemporaryWorkspace.Measurement("Benign baseline");
 
-        RunPowerShell(
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            FindScript("export_dashboard.ps1"),
-            "-InputDirectory",
-            workspace.InputDirectory,
-            "-OutputFile",
-            outputPath,
-            "-MeasurementType",
-            "Benign baseline",
-            "-MeasurementId",
-            "20260514_143000_benign_baseline");
+        var html = workspace.ExportDashboard();
 
-        var html = File.ReadAllText(outputPath);
-        Assert.Contains("Controlled termination report is not expected for this measurement type.", html);
+        Assert.Contains($"<h1>{MeasurementName}</h1>", html);
         Assert.DoesNotContain("Missing report: controlled_termination_report.json", html);
+        Assert.DoesNotContain("Controlled Termination Summary", html);
+        Assert.DoesNotContain("Controlled termination report is not expected", html);
     }
 
     [Fact]
     public void ExportThesisPackageScript_CopiedJsonTimestampsRemainIso()
     {
-        using var workspace = TemporaryWorkspace.Create();
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "detection_report.json"),
-            $$"""
-            {
-              "generated_at": "{{IsoTimestamp}}",
-              "total_decisions": 1,
-              "allow_count": 0,
-              "warn_count": 0,
-              "block_count": 1,
-              "blocked_events": [
-                {
-                  "timestamp": "{{IsoTimestamp}}",
-                  "decision": "block"
-                }
-              ]
-            }
-            """);
+        using var workspace = TemporaryWorkspace.Measurement();
+        workspace.WriteReport("detection_report.json", new
+        {
+            measurement_id = MeasurementId,
+            generated_at = IsoTimestamp,
+            total_decisions = 1,
+            blocked_events = new[] { new { timestamp = IsoTimestamp } }
+        });
+        var original = File.ReadAllBytes(Path.Combine(workspace.InputDirectory, "detection_report.json"));
 
-        RunPowerShell(
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            FindScript("export_thesis_package.ps1"),
-            "-InputDirectory",
-            workspace.InputDirectory,
-            "-OutputDirectory",
-            workspace.OutputDirectory);
+        workspace.ExportPackage();
 
-        var copiedJson = File.ReadAllText(Path.Combine(workspace.OutputDirectory, "detection_report.json"));
-
-        Assert.Contains($"\"timestamp\": \"{IsoTimestamp}\"", copiedJson);
-        Assert.Contains($"\"generated_at\": \"{IsoTimestamp}\"", copiedJson);
+        var copy = File.ReadAllBytes(Path.Combine(workspace.OutputDirectory, "detection_report.json"));
+        Assert.Equal(original, copy);
+        using var document = JsonDocument.Parse(copy);
+        Assert.Equal(IsoTimestamp, document.RootElement.GetProperty("generated_at").GetString());
+        Assert.Equal(IsoTimestamp, document.RootElement.GetProperty("blocked_events")[0].GetProperty("timestamp").GetString());
     }
 
     [Fact]
@@ -508,294 +315,131 @@ public sealed class ReportFormattingScriptTests
     }
 
     [Fact]
-    public void ExportDashboardScript_FiltersStaleScenarioResultsToMeasurementScope()
+    public void ExportDashboardScript_ShowsOnlyBoundReports()
     {
-        using var workspace = TemporaryWorkspace.Create();
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "run_metadata.json"),
-            """
-            {
-              "measurement_id": "measurement-current",
-              "measurement_name": "Scope validation",
-              "measurement_type": "DemoSafe safe test",
-              "status": "completed",
-              "started_at": "2026-05-14T20:42:33Z",
-              "finished_at": "2026-05-14T20:44:13Z",
-              "scenario_run_count": 1,
-              "scenario_run_ids": ["current-run"]
-            }
-            """);
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "test_evaluation_report.json"),
-            """
-            {
-              "total_scenarios": 2,
-              "passed_scenarios": 2,
-              "failed_scenarios": 0,
-              "scenario_results": [
-                {
-                  "measurement_id": "measurement-old",
-                  "scenario": "old-benign",
-                  "run_id": "old-run",
-                  "started_at": "2026-05-14T19:00:00Z",
-                  "finished_at": "2026-05-14T19:00:03Z",
-                  "expected_result": "allow",
-                  "test_passed": true,
-                  "allow_count": 1,
-                  "warn_count": 0,
-                  "block_count": 0
-                },
-                {
-                  "measurement_id": "measurement-current",
-                  "scenario": "benign-small",
-                  "run_id": "current-run",
-                  "started_at": "2026-05-14T20:43:00Z",
-                  "finished_at": "2026-05-14T20:43:03Z",
-                  "expected_result": "allow",
-                  "test_passed": true,
-                  "allow_count": 1,
-                  "warn_count": 0,
-                  "block_count": 0
-                }
-              ]
-            }
-            """);
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "detection_report.json"),
-            """{"measurement_id":"measurement-old","total_decisions":186,"allow_count":180,"warn_count":5,"block_count":1,"average_probability":0.9,"max_probability":0.99}""");
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "alert_report.json"),
-            """{"measurement_id":"measurement-old","alert_count":421,"medium_alert_count":261,"high_alert_count":160}""");
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "response_report.json"),
-            """{"measurement_id":"measurement-old","total_response_actions":160,"dry_run_actions":160,"real_actions":0}""");
-        File.WriteAllLines(
-            Path.Combine(workspace.InputDirectory, "events.jsonl"),
-            new[]
-            {
-                """{"timestamp":"2026-05-14T19:00:00Z","eventType":"response_decision","payload":{"measurement_id":"measurement-old","source":"FILE_ACTIVITY_HEURISTIC","decision":"block","risk_score":0.99}}""",
-                """{"timestamp":"2026-05-14T20:43:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.75}}"""
-            });
-        File.WriteAllLines(
-            Path.Combine(workspace.InputDirectory, "alerts.jsonl"),
-            new[]
-            {
-                """{"timestamp":"2026-05-14T19:00:00Z","measurement_id":"measurement-old","severity":"high","source":"FILE_ACTIVITY_HEURISTIC","decision":"block","risk_score":0.99,"ransomware_probability":null,"reason":"old","action":"old","image":null,"processId":null,"eventCode":null,"eventType":null}""",
-                """{"timestamp":"2026-05-14T20:43:01Z","severity":"medium","source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.75,"ransomware_probability":null,"reason":"current","action":"current","image":null,"processId":null,"eventCode":null,"eventType":null}"""
-            });
-        File.WriteAllLines(
-            Path.Combine(workspace.InputDirectory, "response_actions.jsonl"),
-            new[]
-            {
-                """{"timestamp":"2026-05-14T20:43:01Z","source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","severity":"medium","planned_action":"current","dryRun":true,"attempted_real_action":false,"real_action_result":"dry_run","termination_allowed":false,"termination_reason":"current","target_process_id":null,"target_process_name":null,"target_process_path":null,"reason":"current","image":null,"processId":null,"eventCode":null,"eventType":null,"risk_score":0.75,"ransomware_probability":null,"features":null}"""
-            });
-        var outputPath = Path.Combine(workspace.OutputDirectory, "dashboard.html");
+        using var workspace = TemporaryWorkspace.Measurement();
+        workspace.WriteScenarios();
+        workspace.WriteCounters();
 
-        RunPowerShell(
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            FindScript("export_dashboard.ps1"),
-            "-InputDirectory",
-            workspace.InputDirectory,
-            "-OutputFile",
-            outputPath);
+        var html = workspace.ExportDashboard();
 
-        var html = File.ReadAllText(outputPath);
-        Assert.Contains("Total scenarios</div><div class=\"value\">1</div>", html);
+        Assert.Equal("included", workspace.ReportStatus("test_evaluation_report.json"));
+        Assert.Contains("<dt>Test cases</dt><dd>1</dd>", html);
         Assert.Contains("benign-small", html);
+        Assert.Contains("<dt>Alerts</dt><dd>1</dd>", html);
+        Assert.Contains("<dt>Proposed actions</dt><dd>1</dd>", html);
+        Assert.Contains("<dt>Real actions</dt><dd>0</dd>", html);
         Assert.DoesNotContain("old-benign", html);
-        Assert.Contains("Total decisions</div><div class=\"value\">1</div>", html);
-        Assert.DoesNotContain("Total decisions</div><div class=\"value\">186</div>", html);
-        Assert.Contains("Alert count</div><div class=\"value\">1</div>", html);
-        Assert.DoesNotContain("Alert count</div><div class=\"value\">421</div>", html);
-        Assert.Contains("Total response actions</div><div class=\"value\">1</div>", html);
     }
 
     [Fact]
-    public void ExportThesisPackageScript_FiltersStaleScenarioResultsToMeasurementScope()
+    public void ExportThesisPackageScript_ShowsOnlyBoundReports()
     {
-        using var workspace = TemporaryWorkspace.Create();
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "run_metadata.json"),
-            """
-            {
-              "measurement_id": "measurement-current",
-              "measurement_name": "Scope validation",
-              "measurement_type": "DemoSafe safe test",
-              "status": "completed",
-              "started_at": "2026-05-14T20:42:33Z",
-              "finished_at": "2026-05-14T20:44:13Z",
-              "scenario_run_count": 1,
-              "scenario_run_ids": ["current-run"]
-            }
-            """);
-        File.WriteAllText(
-            Path.Combine(workspace.InputDirectory, "test_evaluation_report.json"),
-            """
-            {
-              "total_scenarios": 2,
-              "passed_scenarios": 1,
-              "failed_scenarios": 1,
-              "scenario_results": [
-                {
-                  "measurement_id": "measurement-old",
-                  "scenario": "old-suspicious",
-                  "run_id": "old-run",
-                  "started_at": "2026-05-14T19:00:00Z",
-                  "finished_at": "2026-05-14T19:00:03Z",
-                  "expected_result": "warn_or_block",
-                  "test_passed": false,
-                  "allow_count": 1,
-                  "warn_count": 0,
-                  "block_count": 0
-                },
-                {
-                  "measurement_id": "measurement-current",
-                  "scenario": "benign-small",
-                  "run_id": "current-run",
-                  "started_at": "2026-05-14T20:43:00Z",
-                  "finished_at": "2026-05-14T20:43:03Z",
-                  "expected_result": "allow",
-                  "test_passed": true,
-                  "allow_count": 1,
-                  "warn_count": 0,
-                  "block_count": 0
-                }
-              ]
-            }
-            """);
+        using var workspace = TemporaryWorkspace.Measurement();
+        workspace.WriteScenarios();
+        workspace.WriteCounters();
+        workspace.WriteReport("benign_baseline_report.json", new { measurement_id = "other", total_benign_scenarios = 99 });
 
-        RunPowerShell(
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            FindScript("export_thesis_package.ps1"),
-            "-InputDirectory",
-            workspace.InputDirectory,
-            "-OutputDirectory",
-            workspace.OutputDirectory);
+        var summary = workspace.ExportPackage();
 
-        var summary = File.ReadAllText(Path.Combine(workspace.OutputDirectory, "thesis_measurement_summary.md"));
-        Assert.Contains("- Osszes forgatokonyv: 1", summary);
-        Assert.Contains("benign-small", summary);
-        Assert.DoesNotContain("old-suspicious", summary);
-        Assert.Contains("- Osszes dontes: 1", summary);
-        Assert.DoesNotContain("- Osszes dontes: 186", summary);
-        Assert.Contains("- Alert count: 1", summary);
-        Assert.DoesNotContain("- Alert count: 421", summary);
-        Assert.Contains("- Total response actions: 1", summary);
-        Assert.DoesNotContain("- Total response actions: 160", summary);
-        Assert.DoesNotContain("- Joindulatu szcenariok szama: 99", summary);
+        Assert.Contains("- Összes forgatókönyv – 1", summary);
+        Assert.Contains("| benign-small | 1 | 0 | 0 | passed |", summary);
+        Assert.DoesNotContain("old-benign", summary);
+        Assert.Contains("- Döntések a teljes mérésben – 1", summary);
+        Assert.Contains("- Riasztások – 1", summary);
+        Assert.Contains("- Összes válaszművelet – 1", summary);
+        Assert.Equal("excluded", workspace.ReportStatus("benign_baseline_report.json"));
+        Assert.DoesNotContain("Jóindulatú tesztek", summary);
+    }
+
+    [Fact]
+    public void ExportThesisPackageScript_FlagsRealActionInDryRunInBothOutputs()
+    {
+        using var workspace = TemporaryWorkspace.Measurement();
+        workspace.WriteScenarios();
+        workspace.WriteReport("response_report.json", new { measurement_id = MeasurementId, real_actions = 1 });
+        var summary = workspace.ExportPackage();
+        var html = File.ReadAllText(Path.Combine(workspace.OutputDirectory, "dashboard.html"));
+        const string warning = "A naplózott beavatkozás ellentmond a megfigyelő profilnak.";
+        Assert.Contains(warning, summary);
+        Assert.Contains(warning, System.Net.WebUtility.HtmlDecode(html));
+        Assert.Equal("incomplete", workspace.Manifest.GetProperty("data_quality").GetProperty("status").GetString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Export_RejectsMixedScenariosForeignIdsAndUnboundCounters(bool package)
+    {
+        using var workspace = TemporaryWorkspace.Measurement();
+        workspace.WriteScenarios(includeForeign: true);
+        workspace.WriteReport("alert_report.json", new { measurement_id = "other", alert_count = 421 });
+        workspace.WriteReport("response_report.json", new { generated_at = IsoTimestamp, total_response_actions = 160, dry_run_actions = 160 });
+        workspace.WriteReport("detection_report.json", new
+        {
+            measurement_id = MeasurementId,
+            total_decisions = 186,
+            blocked_events = new[] { new { timestamp = "2026-05-10T12:00:00Z" } }
+        });
+
+        var result = package ? workspace.ExportPackage() : workspace.ExportDashboard();
+
+        foreach (var file in new[] { "test_evaluation_report.json", "alert_report.json", "response_report.json", "detection_report.json" })
+        {
+            Assert.Equal("excluded", workspace.ReportStatus(file));
+            Assert.False(File.Exists(Path.Combine(workspace.OutputDirectory, file)));
+        }
+        Assert.DoesNotContain("old-benign", result);
+        Assert.DoesNotContain("benign-small", result);
+        Assert.DoesNotContain("- Döntések a teljes mérésben – 186", result);
+        Assert.DoesNotContain("- Riasztások – 421", result);
+        Assert.DoesNotContain("- Összes válaszművelet – 160", result);
+        Assert.DoesNotContain("<dt>Alerts</dt><dd>421</dd>", result);
+        Assert.DoesNotContain("<dt>Proposed actions</dt><dd>160</dd>", result);
+        Assert.DoesNotContain(@"Total evaluations (ML + heuristic)</div><div class=""value"">186</div>", result);
     }
 
     [Fact]
     public void ExportTestReportScript_FiltersStaleScenarioResultsToMeasurementScope()
     {
+        using var workspace = TemporaryWorkspace.Measurement();
+        workspace.WriteScenarios(includeForeign: true);
+
+        workspace.Export("export_test_report.ps1", "-OutputDirectory", workspace.OutputDirectory);
+
+        var summary = File.ReadAllText(Path.Combine(workspace.OutputDirectory, "test_evaluation_summary.md"));
+        Assert.Contains("- Total scenarios: 1", summary);
+        Assert.Contains("- Passed scenarios: 1", summary);
+        Assert.Contains("benign-small", summary);
+        Assert.DoesNotContain("old-benign", summary);
+        using var report = JsonDocument.Parse(File.ReadAllText(Path.Combine(workspace.InputDirectory, "test_evaluation_report.json")));
+        var row = Assert.Single(report.RootElement.GetProperty("scenario_results").EnumerateArray());
+        Assert.Equal("current-run", row.GetProperty("run_id").GetString());
+
+        var html = workspace.ExportDashboard();
+        Assert.Contains("benign-small", html);
+        Assert.DoesNotContain("old-benign", html);
+        Assert.Equal("included", workspace.ReportStatus("test_evaluation_report.json"));
+    }
+
+    [Theory]
+    [InlineData("export_dashboard.ps1", "-OutputFile", "dashboard.html")]
+    [InlineData("export_thesis_package.ps1", "-OutputDirectory", "package")]
+    public void Export_RequiresMetadataWithoutModifyingSource(string script, string option, string name)
+    {
         using var workspace = TemporaryWorkspace.Create();
-        var logsDirectory = Path.Combine(FindRepoRoot(), "logs");
-        Directory.CreateDirectory(logsDirectory);
-        var metadataPath = Path.Combine(logsDirectory, "run_metadata.json");
-        var reportPath = Path.Combine(logsDirectory, "test_evaluation_report.json");
-        var previousMetadata = File.Exists(metadataPath) ? File.ReadAllText(metadataPath) : null;
-        var previousReport = File.Exists(reportPath) ? File.ReadAllText(reportPath) : null;
-        try
-        {
-            File.WriteAllText(
-                metadataPath,
-                """
-                {
-                  "measurement_id": "measurement-current",
-                  "measurement_name": "Scope validation",
-                  "measurement_type": "DemoSafe safe test",
-                  "started_at": "2026-05-14T20:42:33Z",
-                  "finished_at": "2026-05-14T20:44:13Z",
-                  "scenario_run_count": 1,
-                  "scenario_run_ids": ["current-run"]
-                }
-                """);
-            File.WriteAllText(
-                reportPath,
-                """
-                {
-                  "generated_at": "2026-05-14T20:45:00Z",
-                  "total_scenarios": 2,
-                  "passed_scenarios": 1,
-                  "failed_scenarios": 1,
-                  "scenario_results": [
-                    {
-                      "measurement_id": "measurement-old",
-                      "scenario": "old-benign",
-                      "run_id": "old-run",
-                      "started_at": "2026-05-14T19:00:00Z",
-                      "finished_at": "2026-05-14T19:00:03Z",
-                      "expected_result": "allow",
-                      "test_passed": true,
-                      "total_decisions": 1,
-                      "allow_count": 1,
-                      "warn_count": 0,
-                      "block_count": 0,
-                      "max_probability": 0.1
-                    },
-                    {
-                      "measurement_id": "measurement-current",
-                      "scenario": "benign-small",
-                      "run_id": "current-run",
-                      "started_at": "2026-05-14T20:43:00Z",
-                      "finished_at": "2026-05-14T20:43:03Z",
-                      "expected_result": "allow",
-                      "test_passed": true,
-                      "total_decisions": 1,
-                      "allow_count": 1,
-                      "warn_count": 0,
-                      "block_count": 0,
-                      "max_probability": 0.1
-                    }
-                  ]
-                }
-                """);
+        var output = Path.Combine(workspace.OutputDirectory, name);
 
-            RunPowerShell(
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                FindScript("export_test_report.ps1"),
-                "-OutputDirectory",
-                workspace.OutputDirectory);
+        var error = Assert.Throws<InvalidOperationException>(() => workspace.Export(script, option, output));
 
-            var summary = File.ReadAllText(Path.Combine(workspace.OutputDirectory, "test_evaluation_summary.md"));
-            Assert.Contains("- Total scenarios: 1", summary);
-            Assert.Contains("benign-small", summary);
-            Assert.DoesNotContain("old-benign", summary);
-        }
-        finally
-        {
-            if (previousMetadata is null)
-            {
-                File.Delete(metadataPath);
-            }
-            else
-            {
-                File.WriteAllText(metadataPath, previousMetadata);
-            }
-
-            if (previousReport is null)
-            {
-                File.Delete(reportPath);
-            }
-            else
-            {
-                File.WriteAllText(reportPath, previousReport);
-            }
-        }
+        Assert.Contains("Measurement export requires run_metadata.json", error.Message);
+        Assert.False(File.Exists(workspace.MetadataPath));
+        Assert.False(Path.Exists(output));
     }
 
     private static string RunPowerShell(params string[] arguments)
     {
-        var executable = OperatingSystem.IsWindows() ? "powershell.exe" : "pwsh";
+        const string executable = "pwsh";
         var startInfo = new ProcessStartInfo(executable)
         {
             RedirectStandardError = true,
@@ -810,15 +454,16 @@ public sealed class ReportFormattingScriptTests
 
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Could not start PowerShell.");
-        var stdout = process.StandardOutput.ReadToEnd();
-        var stderr = process.StandardError.ReadToEnd();
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
         process.WaitForExit();
 
-        Assert.True(
-            process.ExitCode == 0,
-            $"PowerShell exited with {process.ExitCode}.{Environment.NewLine}STDOUT:{Environment.NewLine}{stdout}{Environment.NewLine}STDERR:{Environment.NewLine}{stderr}");
+        var output = stdout.GetAwaiter().GetResult();
+        var errors = stderr.GetAwaiter().GetResult();
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"PowerShell exited with {process.ExitCode}.{Environment.NewLine}{output}{Environment.NewLine}{errors}");
 
-        return stdout;
+        return output;
     }
 
     private static string EscapePowerShellPath(string path)
@@ -861,15 +506,109 @@ public sealed class ReportFormattingScriptTests
         private TemporaryWorkspace(string rootDirectory)
         {
             _rootDirectory = rootDirectory;
-            InputDirectory = Path.Combine(rootDirectory, "input");
+            InputDirectory = Path.Combine(LogsDirectory, "runs", MeasurementId);
             OutputDirectory = Path.Combine(rootDirectory, "output");
             Directory.CreateDirectory(InputDirectory);
             Directory.CreateDirectory(OutputDirectory);
+
+            // Exporters resolve logs and default output locations relative to their scripts.
+            var scripts = Directory.CreateDirectory(Path.Combine(rootDirectory, "scripts"));
+            foreach (var name in new[]
+            {
+                "report_formatting.ps1", "measurement_metadata.ps1", "measurement_export_scope.ps1",
+                "export_dashboard.ps1", "export_thesis_package.ps1", "export_test_report.ps1"
+            })
+                File.Copy(FindScript(name), Path.Combine(scripts.FullName, name));
         }
 
+        public string LogsDirectory => Path.Combine(_rootDirectory, "logs");
         public string InputDirectory { get; }
-
         public string OutputDirectory { get; }
+        public string MetadataPath => Path.Combine(InputDirectory, "run_metadata.json");
+        public JsonElement Manifest =>
+            JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(Path.Combine(OutputDirectory, "export_manifest.json")));
+
+        public string ReportStatus(string fileName) =>
+            Manifest.GetProperty("files").GetProperty(fileName).GetProperty("status").GetString()!;
+
+        public static TemporaryWorkspace Measurement(string measurementType = "Metadata validation")
+        {
+            var workspace = Create();
+            workspace.WriteReport("run_metadata.json", new
+            {
+                measurement_id = MeasurementId,
+                measurement_name = MeasurementName,
+                measurement_type = measurementType,
+                status = "completed",
+                active_profile = "DemoSafe",
+                dry_run = true,
+                created_at = CreatedAt,
+                started_at = StartedAt,
+                finished_at = FinishedAt,
+                duration_seconds = 100,
+                scenario_run_ids = new[] { "current-run" },
+                scenario_run_count = 1
+            });
+            return workspace;
+        }
+
+        public void WriteReport(string name, object report) =>
+            File.WriteAllText(Path.Combine(InputDirectory, name), JsonSerializer.Serialize(report));
+
+        public void WriteScenarios(bool includeForeign = false)
+        {
+            var scenarios = new List<object>
+            {
+                new
+                {
+                    measurement_id = MeasurementId, run_id = "current-run", scenario = "benign-small",
+                    started_at = IsoTimestamp, expected_result = "allow", total_decisions = 1,
+                    allow_count = 1, warn_count = 0, block_count = 0, max_probability = 0.1,
+                    evaluation_status = "passed", test_passed = true
+                }
+            };
+            if (includeForeign)
+                scenarios.Add(new
+                {
+                    measurement_id = "old-measurement", run_id = "old-run", scenario = "old-benign",
+                    started_at = "2026-05-10T12:00:00Z", expected_result = "allow", total_decisions = 185,
+                    allow_count = 185, warn_count = 0, block_count = 0, test_passed = true
+                });
+            WriteReport("test_evaluation_report.json", new
+            {
+                measurement_id = MeasurementId, generated_at = IsoTimestamp, scenario_results = scenarios,
+                total_scenarios = scenarios.Count, passed_scenarios = scenarios.Count, failed_scenarios = 0
+            });
+        }
+
+        public void WriteCounters()
+        {
+            File.WriteAllText(Path.Combine(LogsDirectory, "test_evaluation_report.json"),
+                """{"scenario_results":[{"scenario":"old-benign","run_id":"old-run"}]}""");
+            WriteReport("detection_report.json", new { measurement_id = MeasurementId, total_decisions = 1 });
+            WriteReport("alert_report.json", new { measurement_id = MeasurementId, alert_count = 1 });
+            WriteReport("response_report.json", new
+            {
+                measurement_id = MeasurementId, total_response_actions = 1, dry_run_actions = 1, real_actions = 0
+            });
+        }
+
+        public void Export(string script, params string[] options) =>
+            RunPowerShell(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                Path.Combine(_rootDirectory, "scripts", script), "-InputDirectory", InputDirectory, .. options]);
+
+        public string ExportDashboard()
+        {
+            var output = Path.Combine(OutputDirectory, "dashboard.html");
+            Export("export_dashboard.ps1", "-OutputFile", output);
+            return File.ReadAllText(output);
+        }
+
+        public string ExportPackage()
+        {
+            Export("export_thesis_package.ps1", "-OutputDirectory", OutputDirectory);
+            return File.ReadAllText(Path.Combine(OutputDirectory, "thesis_measurement_summary.md"));
+        }
 
         public static TemporaryWorkspace Create()
         {

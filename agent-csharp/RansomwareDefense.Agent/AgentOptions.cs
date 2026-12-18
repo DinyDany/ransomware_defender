@@ -2,6 +2,8 @@ namespace RansomwareDefense.Agent;
 
 public sealed class AgentOptions
 {
+    public string MeasurementStopRequestPath { get; set; } = "";
+    public int MeasurementDrainTimeoutSeconds { get; set; } = 120;
     public string Profile { get; set; } = "DemoSafe";
 
     public bool DryRun { get; set; } = true;
@@ -121,6 +123,12 @@ public sealed class MonitoringScopeOptions
 
 public sealed class ModelOptions
 {
+    public string InputRepresentation { get; set; } = "legacy_event_features";
+
+    public bool IsSequenceModel => string.Equals(InputRepresentation, Features.ProcessEventSchema.SequenceRepresentation, StringComparison.Ordinal);
+
+    public bool IsProcessEventModel => IsSequenceModel || string.Equals(InputRepresentation, Features.ProcessEventSchema.Representation, StringComparison.Ordinal);
+
     public string Mode { get; set; } = "MOCK";
 
     public string RestEndpoint { get; set; } = "http://127.0.0.1:8000/predict";

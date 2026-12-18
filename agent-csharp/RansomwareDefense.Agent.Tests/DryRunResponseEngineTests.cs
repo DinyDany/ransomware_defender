@@ -44,6 +44,7 @@ public sealed class DryRunResponseEngineTests : IDisposable
         Assert.Contains("\"dryRun\":true", json);
         Assert.Contains("\"attempted_real_action\":false", json);
         Assert.Contains("\"termination_allowed\":false", json);
+        Assert.Contains("\"real_action_result\":\"not_attempted\"", json);
         Assert.Contains("Would isolate or terminate suspicious process in non-DryRun mode", json);
     }
 

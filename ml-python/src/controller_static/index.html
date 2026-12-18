@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="hu">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ransomware Defender</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Ugrás a tartalomra</a>
+  <aside class="sidebar">
+    <a class="brand" href="#overview">Ransomware Defender</a>
+    <nav aria-label="Fő navigáció">
+      <button class="nav-item active" data-view="overview">Áttekintés</button>
+      <button class="nav-item" data-view="jobs">Műveletek <span id="navRunning" class="nav-count" hidden>1</span></button>
+      <button class="nav-item" data-view="models">Mérések</button>
+      <button class="nav-item" data-view="data">Adatok</button>
+      <button class="nav-item" data-view="reports">Riportok</button>
+    </nav>
+    <div class="sidebar-bottom"><button class="shutdown" id="shutdown">Vezérlő leállítása</button></div>
+  </aside>
+  <div class="app-shell">
+    <header class="topbar">
+      <span id="pageLabel" class="sr-only">Áttekintés</span>
+      <span id="connection" class="connection" role="status" hidden></span>
+      <button id="shutdownMobile" class="text-button mobile-shutdown">Leállítás</button>
+    </header>
+    <main id="main" tabindex="-1">
+      <article id="measurementProgress" class="card measurement-progress" aria-labelledby="measurementProgressTitle" hidden>
+        <div class="measurement-progress-heading"><h2 id="measurementProgressTitle"></h2><button id="cancelMeasurement" class="button secondary" type="button">Leállítás</button></div>
+        <ol id="measurementSteps" class="measurement-steps" aria-label="A mérés lépései"></ol>
+        <div class="measurement-activity"><p id="measurementActivity" role="status" aria-live="polite"></p><span id="measurementElapsed" class="muted small"></span></div>
+        <div id="measurementActivityCount" class="measurement-activity-count" hidden><progress id="measurementActivityBar" aria-label="Aktuális lépés előrehaladása"></progress><span id="measurementActivityValue" class="small"></span></div>
+      </article>
+      <section id="overview" class="view active" aria-labelledby="overviewTitle">
+        <div class="page-heading"><h1 id="overviewTitle">Áttekintés</h1></div>
+        <article class="card service-list" aria-label="Szolgáltatások">
+          <div class="service-row">
+            <div class="service-main"><h2>Modell API</h2><label class="field">SILRAD v2 modell<select id="apiModel"></select></label><p id="apiMeta" class="service-meta">127.0.0.1:8000</p><p id="apiDescription" class="service-error" hidden></p></div>
+            <span id="apiBadge" class="badge neutral">Betöltés…</span>
+            <div class="button-row"><button id="startApi" class="button primary" aria-label="API indítása" disabled>Indítás</button><button id="stopApi" class="button secondary" aria-label="API leállítása" disabled>Leállítás</button></div>
+          </div>
+          <div class="service-row">
+            <div class="service-main">
+              <h2>Agent</h2>
+              <label id="enforcementChoice" class="agent-choice">
+                <input type="checkbox" id="enforceAgent" autocomplete="off" disabled>
+                Automatikus folyamatleállítás
+              </label>
+              <p id="agentDescription" class="service-meta"></p>
+              <p id="agentIssue" class="service-error" role="status" hidden></p>
+            </div>
+            <span id="agentBadge" class="badge neutral">Betöltés…</span>
+            <div class="button-row"><button id="startAgent" class="button primary" aria-label="Agent indítása" disabled>Indítás</button><button id="stopAgent" class="button secondary" aria-label="Agent leállítása" disabled>Leállítás</button></div>
+          </div>
+        </article>
+        <p class="model-summary">Modell: <span id="activeModel">—</span></p>
+        <div id="restartNotice" class="notice amber" hidden>Új modellfájl. Az API újraindítása szükséges.</div>
+        <article class="card" id="liveAgent" aria-labelledby="liveHeading" hidden>
+          <div class="live-heading">
+            <h2 id="liveHeading">Aktuális megfigyelés</h2>
+            <span class="muted small" id="liveSince"></span>
+          </div>
+          <dl id="liveMetrics" class="live-metrics">
+            <div><dt>Sysmon-események</dt><dd id="liveReceived"></dd></div>
+            <div><dt>Kiértékelt ablakok</dt><dd id="liveScored"></dd></div>
+            <div><dt>Figyelmeztetések</dt><dd id="liveWarnings"></dd></div>
+            <div><dt>Blokkolási javaslatok</dt><dd id="liveBlocks"></dd></div>
+            <div><dt>Leállított folyamatok</dt><dd id="liveTerminated"></dd></div>
+          </dl>
+          <p class="service-meta" id="liveExceptions" hidden></p>
+          <div class="live-history">
+            <h3 id="detectionsHeading">Legutóbbi 10 riasztás</h3>
+            <p class="service-meta" id="noDetections">Ebben a megfigyelésben még nem volt riasztás.</p>
+            <ol class="detections" id="recentDetections" aria-labelledby="detectionsHeading" tabindex="0" hidden></ol>
+          </div>
+          <dl class="live-details" id="terminationRow" hidden>
+            <div><dt>Utolsó leállítás</dt><dd id="lastTermination"></dd></div>
+          </dl>
+        </article>
+      </section>
+      <section id="jobs" class="view" aria-labelledby="jobsTitle">
+        <div class="page-heading"><h1 id="jobsTitle">Műveletek</h1></div>
+        <div id="actions"></div>
+        <div id="currentTask" class="current-task" role="status" hidden><span id="currentTaskName"></span><span id="currentTaskStatus" class="badge"></span><button id="cancelTask" class="button secondary">Leállítás</button></div>
+      </section>
+      <section id="models" class="view" aria-labelledby="modelsTitle">
+        <div class="page-heading"><h1 id="modelsTitle">Mérések</h1></div>
+        <article class="card measurement-card">
+          <h2>Új mérés</h2>
+          <form id="measurementForm">
+            <div class="measurement-grid">
+              <label class="field">Mérési mód<select id="measurementMode" required></select></label>
+              <label class="field">Profil<select id="measurementProfile" required></select></label>
+              <label class="field" id="measurementModelField" hidden>Modell<select id="measurementModel"></select></label>
+              <label class="field measurement-name">Név<input id="measurementName" maxlength="100" placeholder="Automatikus"></label>
+              <label class="field" data-measure-field="repetitions">Ismétlések<input id="measurementRepetitions" type="number" min="1" max="20" value="1" required></label>
+              <label class="field" data-measure-field="worker_delay_ms" hidden>Műveletek közti várakozás (ms)<input id="measurementDelay" type="number" min="0" max="1000" value="50" required></label>
+              <label class="field" data-measure-field="file_count" hidden>Fájlok száma<input id="measurementFileCount" type="number" min="10" max="1000" value="100" required></label>
+              <label class="field" data-measure-field="observation_seconds" hidden>Megfigyelés hossza (mp)<input id="measurementSeconds" type="number" min="1" max="3600" value="60" required></label>
+              <label class="field measurement-name" data-measure-field="holdout_source" hidden>Holdout forrása<select id="measurementHoldout"></select></label>
+              <label class="field measurement-name" data-measure-field="replay_group" hidden>Tesztcsoport<select id="measurementReplay"></select></label>
+            </div>
+            <p id="measurementProfileNote" class="muted small"></p>
+            <div id="measurementChecks" class="measurement-checks"><label><input id="measurementSysmon" type="checkbox" checked> Sysmon-készültség ellenőrzése</label><label><input id="measurementPackage" type="checkbox" checked> Riportcsomag készítése</label></div>
+            <details id="measurementSettings"><summary>További beállítások</summary><label class="field measurement-timeout">Agent indulási időkorlátja (mp)<input id="measurementTimeout" type="number" min="10" max="300" value="120" required></label></details>
+            <p id="measurementError" class="service-error" role="alert" hidden></p>
+            <div class="button-row"><button id="startMeasurement" class="button primary" type="submit" disabled>Mérés indítása</button></div>
+          </form>
+          <div id="measurementResult" class="measurement-result" hidden><span id="measurementResultText"></span><button id="measurementDashboard" class="text-button" type="button" hidden>Dashboard megnyitása</button><button id="measurementReports" class="text-button" type="button" hidden>Riportok</button></div>
+        </article>
+        <div id="offlineEvaluations">
+        <div class="section-heading model-evaluations-heading"><h2>Modellértékelések</h2><button class="button secondary" data-action="compare_generalization">Kísérleti jelöltek összevetése</button></div>
+        <div class="experiment-picker">
+          <label class="field">Mérés<select id="experimentSelect"></select></label>
+          <label class="field" hidden>Modell<select id="experimentModel"></select></label>
+          <label class="field" hidden>Döntési szint<select id="experimentLevel"><option value="block">Blokkolási javaslat</option><option value="warn">Legalább figyelmeztetés</option></select></label>
+        </div>
+        <article class="card experiment-card"><div class="section-heading"><h2 id="experimentTitle">Betöltés…</h2><span id="promotionBadge" class="badge neutral"></span></div><p id="experimentProtocol" class="protocol"></p><div id="modelMetrics" class="metric-grid"></div></article>
+        <div class="model-grid"><article class="card"><h2>Konfúziós mátrix</h2><div id="confusion"></div></article><article class="card"><h2>Azonos tesztcsoportokon</h2><div id="comparison"></div></article></div>
+        <article class="card"><div class="section-heading"><h2>Forrás</h2><button class="text-button" id="rawExperiment">JSON megnyitása</button></div><details><summary>Módszertan és adatszűrés</summary><p id="experimentNote" class="muted"></p><div id="audit" class="audit-grid"></div><p class="muted small">Offline mérés; éles védelmet nem igazol.</p></details><code id="experimentSource" class="source-path"></code></article>
+        </div>
+      </section>
+      <section id="data" class="view" aria-labelledby="dataTitle">
+        <div class="page-heading"><h1 id="dataTitle">Adatok</h1><a id="tableDownload" class="button secondary" href="#">CSV letöltése</a></div>
+        <article class="card data-card"><div class="filter-grid"><label class="field wide">Fájl<select id="tableFile"></select></label><label class="field">Címke<select id="labelFilter"><option value="">Összes</option><option value="0">0 · Jóindulatú</option><option value="1">1 · Rosszindulatú</option></select></label><label class="field">Találattípus<select id="outcomeFilter"><option value="">Összes</option><option value="tp">TP · Találat</option><option value="fn">FN · Elmulasztott</option><option value="fp">FP · Téves jelzés</option><option value="tn">TN · Helyes elfogadás</option></select></label><label class="field">Eseménykód<select id="eventFilter"><option value="">Összes</option><option>1</option><option>7</option><option>10</option><option>11</option><option>12</option><option>13</option><option>17</option><option>22</option><option>23</option><option>25</option></select></label><label class="field">Részhalmaz<select id="partitionFilter"><option value="">Összes</option><option value="test">Teszt</option><option value="nested">Külső keresztvalidáció</option></select></label><label class="field">Módszer<select id="methodFilter"><option value="">Összes</option><option value="selected">Jelölt</option><option value="reference">Referencia</option></select></label><label class="field search-field">Keresés<input id="tableSearch" type="search" maxlength="150"></label></div><details class="column-help"><summary>Oszlopok</summary><p id="tableNote" class="muted"></p></details><div id="dataTable" class="table-scroll"><div class="empty">Nincs kiválasztott fájl.</div></div><div class="pagination"><span id="rowCount" aria-live="polite">—</span><div><button class="button secondary small-button" id="prevPage">Előző</button><button class="button secondary small-button" id="nextPage">Következő</button></div></div></article>
+      </section>
+      <section id="reports" class="view" aria-labelledby="reportsTitle">
+        <div class="page-heading"><h1 id="reportsTitle">Riportok</h1><button class="button secondary" id="refreshCatalog">Frissítés</button></div>
+        <div class="export-source"><label class="field">Export forrása<select id="exportSource"></select></label><p class="muted small" id="exportSourceNote"></p></div>
+        <div class="button-row export-buttons"><button class="button primary" data-action="export_dashboard">Dashboard készítése</button><button class="button secondary" data-action="export_thesis">Jelentés készítése</button></div>
+        <article class="card"><div class="report-filters"><label class="field search-field">Fájlnév vagy útvonal<input id="reportSearch" type="search"></label><label class="field">Típus<select id="reportType"><option value="">Összes</option><option value=".html">HTML</option><option value=".json">JSON</option><option value=".csv">CSV</option><option value=".md">Dokumentáció</option></select></label></div><div class="table-scroll"><table><thead><tr><th>Fájl</th><th>Típus</th><th>Módosítva</th><th>Méret</th><th></th></tr></thead><tbody id="reportRows"></tbody></table></div><div class="pagination"><span id="reportCount"></span><button class="text-button" id="moreReports">További fájlok</button></div></article>
+      </section>
+    </main>
+  </div>
+  <div id="toast" class="toast" role="alert" hidden></div>
+  <dialog id="confirmDialog"><form method="dialog"><h2 id="confirmTitle">Megerősítés</h2><p id="confirmText"></p><div class="button-row"><button class="button secondary" value="cancel">Mégse</button><button class="button primary" value="confirm">Folytatás</button></div></form></dialog>
+  <dialog id="fileDialog" class="file-dialog"><div class="section-heading"><div><h2 id="fileTitle"></h2><p id="filePath" class="muted small"></p></div><button class="button secondary" id="closeFile">Bezárás</button></div><div id="fileContent"></div></dialog>
+  <div id="offlineOverlay" class="offline-overlay" hidden><div class="card"><h1>A vezérlő leállt.</h1><p>Indítás: <code>.\scripts\start_controller.ps1</code></p></div></div>
+</body>
+</html>

@@ -10,6 +10,32 @@ public sealed class DetectionReportServiceTests : IDisposable
     private readonly string _tempDirectory = Path.Combine(Path.GetTempPath(), $"rd-agent-report-{Guid.NewGuid():N}");
 
     [Fact]
+    public async Task ScenarioIgnoresBackgroundAndReusedPidButKeepsDelayedGuidDecision()
+    {
+        Directory.CreateDirectory(_tempDirectory);
+        var log = Path.Combine(_tempDirectory, "events.jsonl");
+        await File.WriteAllLinesAsync(log,
+        [
+            """{"timestamp":"2026-05-07T00:00:00Z","eventType":"sysmon_event","payload":{"sysmon":{"eventCode":1,"processId":42,"processGuid":"ours","image":"RansomwareDefense.SafeSimulator.exe","commandLine":"sim.exe suspicious-rename"}}}""",
+            """{"timestamp":"2026-05-07T00:00:01Z","eventType":"simulator_scenario_start","payload":{"run_id":"case","scenario":"suspicious-rename","started_at":"2026-05-07T00:00:01Z"}}""",
+            """{"timestamp":"2026-05-07T00:00:02Z","eventType":"SILRAD_PROCESS_EVENT_DECISION","payload":{"model_available":true,"process_id":73,"image":"background.exe","final_decision":"block"}}""",
+            """{"timestamp":"2026-05-07T00:00:02Z","eventType":"SILRAD_PROCESS_EVENT_DECISION","payload":{"model_available":true,"process_id":42,"process_guid":"other","image":"RansomwareDefense.SafeSimulator.exe","final_decision":"block"}}""",
+            """{"timestamp":"2026-05-07T00:00:03Z","eventType":"simulator_scenario_end","payload":{"run_id":"case","scenario":"suspicious-rename","finished_at":"2026-05-07T00:00:03Z","summary_path":""}}""",
+            """{"timestamp":"2026-05-07T00:00:10Z","eventType":"SILRAD_PROCESS_EVENT_DECISION","payload":{"model_available":true,"process_id":42,"process_guid":"ours","image":"RansomwareDefense.SafeSimulator.exe","final_decision":"allow"}}"""
+        ]);
+        var service = new DetectionReportService(Options.Create(new AgentOptions
+        {
+            JsonLogPath = log, ResponseActionsLogPath = Path.Combine(_tempDirectory, "actions.jsonl"),
+            AlertsLogPath = Path.Combine(_tempDirectory, "alerts.jsonl")
+        }), NullLogger<DetectionReportService>.Instance);
+        var result = Assert.Single((await service.BuildTestEvaluationReportAsync()).ScenarioResults);
+        Assert.Equal(1, result.TotalDecisions);
+        Assert.Equal(1, result.AllowCount);
+        Assert.Equal("failed", result.EvaluationStatus);
+        Assert.Equal(2, (await service.BuildReportAsync()).BlockCount);
+    }
+
+    [Fact]
     public async Task BuildReportAsync_CountsResponseDecisions()
     {
         Directory.CreateDirectory(_tempDirectory);
@@ -196,10 +222,10 @@ public sealed class DetectionReportServiceTests : IDisposable
         await File.WriteAllLinesAsync(logPath,
         [
             """{"timestamp":"2026-05-07T00:00:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"benign-project-build","run_id":"run-build","target_directory":"C:\\RansomwareDefenseTest","started_at":"2026-05-07T00:00:00Z"}}""",
-            """{"timestamp":"2026-05-07T00:00:00Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","heuristic_decision":"warn","heuristic_original_decision":"block","heuristic_final_decision":"warn","downgrade_applied":true,"downgrade_reason":"Build/cache-like high file activity detected; downgraded from block to warn.","ml_decision":"block","decision_agreement":false,"decision_disagreement_type":"ml_higher","file_activity_model_available":true,"file_activity_model_probability":0.82,"file_activity_model_decision":"block","file_activity_model_threshold":0.7,"features":{"total_events":90,"estimated_write_intensity":18.0,"renamed_count":0},"reason":"heuristic warn; ML reporting-only"}}""",
-            """{"timestamp":"2026-05-07T00:00:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"block","heuristic_decision":"block","ml_decision":"warn","decision_agreement":false,"decision_disagreement_type":"heuristic_higher","file_activity_model_available":true,"file_activity_model_probability":0.45,"file_activity_model_decision":"warn","file_activity_model_threshold":0.7,"features":{"total_events":180,"estimated_write_intensity":36.0,"renamed_count":55},"reason":"heuristic block; ML reporting-only"}}""",
-            """{"timestamp":"2026-05-07T00:00:02Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"allow","heuristic_decision":"allow","ml_decision":"allow","decision_agreement":true,"decision_disagreement_type":"none","file_activity_model_available":true,"file_activity_model_probability":0.1,"file_activity_model_decision":"allow","file_activity_model_threshold":0.7,"features":{"total_events":5,"estimated_write_intensity":1.0,"renamed_count":0},"reason":"agree"}}""",
-            """{"timestamp":"2026-05-07T00:00:03Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"allow","heuristic_decision":"allow","ml_decision":"unavailable","decision_agreement":null,"decision_disagreement_type":"model_unavailable","file_activity_model_available":false,"file_activity_model_error":"HttpRequestException","features":{"total_events":3,"estimated_write_intensity":0.6,"renamed_count":0},"reason":"model unavailable"}}""",
+            """{"timestamp":"2026-05-07T00:00:00Z","eventType":"response_decision","payload":{"run_id":"run-build","source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","heuristic_decision":"warn","heuristic_original_decision":"block","heuristic_final_decision":"warn","downgrade_applied":true,"downgrade_reason":"Build/cache-like high file activity detected; downgraded from block to warn.","ml_decision":"block","decision_agreement":false,"decision_disagreement_type":"ml_higher","file_activity_model_available":true,"file_activity_model_probability":0.82,"file_activity_model_decision":"block","file_activity_model_threshold":0.7,"features":{"total_events":90,"estimated_write_intensity":18.0,"renamed_count":0},"reason":"heuristic warn; ML reporting-only"}}""",
+            """{"timestamp":"2026-05-07T00:00:01Z","eventType":"response_decision","payload":{"run_id":"run-build","source":"FILE_ACTIVITY_HEURISTIC","decision":"block","heuristic_decision":"block","ml_decision":"warn","decision_agreement":false,"decision_disagreement_type":"heuristic_higher","file_activity_model_available":true,"file_activity_model_probability":0.45,"file_activity_model_decision":"warn","file_activity_model_threshold":0.7,"features":{"total_events":180,"estimated_write_intensity":36.0,"renamed_count":55},"reason":"heuristic block; ML reporting-only"}}""",
+            """{"timestamp":"2026-05-07T00:00:02Z","eventType":"response_decision","payload":{"run_id":"run-build","source":"FILE_ACTIVITY_HEURISTIC","decision":"allow","heuristic_decision":"allow","ml_decision":"allow","decision_agreement":true,"decision_disagreement_type":"none","file_activity_model_available":true,"file_activity_model_probability":0.1,"file_activity_model_decision":"allow","file_activity_model_threshold":0.7,"features":{"total_events":5,"estimated_write_intensity":1.0,"renamed_count":0},"reason":"agree"}}""",
+            """{"timestamp":"2026-05-07T00:00:03Z","eventType":"response_decision","payload":{"run_id":"run-build","source":"FILE_ACTIVITY_HEURISTIC","decision":"allow","heuristic_decision":"allow","ml_decision":"unavailable","decision_agreement":null,"decision_disagreement_type":"model_unavailable","file_activity_model_available":false,"file_activity_model_error":"HttpRequestException","features":{"total_events":3,"estimated_write_intensity":0.6,"renamed_count":0},"reason":"model unavailable"}}""",
             """{"timestamp":"2026-05-07T00:00:04Z","eventType":"simulator_scenario_end","payload":{"scenario":"benign-project-build","run_id":"run-build","finished_at":"2026-05-07T00:00:04Z","summary_path":"logs/simulator_runs/run-build.json"}}"""
         ]);
 
@@ -248,13 +274,13 @@ public sealed class DetectionReportServiceTests : IDisposable
         await File.WriteAllLinesAsync(logPath,
         [
             """{"timestamp":"2026-05-07T00:00:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"benign-small","run_id":"run-benign","target_directory":"C:\\RansomwareDefenseTest","started_at":"2026-05-07T00:00:00Z"}}""",
-            """{"timestamp":"2026-05-07T00:00:01Z","eventType":"response_decision","payload":{"source":"REST_SYSMON","image":"C:\\Tools\\benign.exe","processId":100,"ransomware_probability":0.1,"decision":"allow"}}""",
+            """{"timestamp":"2026-05-07T00:00:01Z","eventType":"response_decision","payload":{"run_id":"run-benign","source":"REST_SYSMON","image":"C:\\Tools\\benign.exe","processId":100,"ransomware_probability":0.1,"decision":"allow"}}""",
             """{"timestamp":"2026-05-07T00:00:02Z","eventType":"simulator_scenario_end","payload":{"scenario":"benign-small","run_id":"run-benign","finished_at":"2026-05-07T00:00:02Z","summary_path":"logs/simulator_runs/run-benign.json"}}""",
             """{"timestamp":"2026-05-07T00:01:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"suspicious-mass-write","run_id":"run-suspicious-block","target_directory":"C:\\RansomwareDefenseTest","started_at":"2026-05-07T00:01:00Z"}}""",
-            """{"timestamp":"2026-05-07T00:01:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","risk_score":0.95,"decision":"block","features":{"created_count":0,"changed_count":150,"deleted_count":0,"renamed_count":0,"total_events":150,"unique_extension_count":1,"unique_directory_count":1,"estimated_write_intensity":30.0}}}""",
+            """{"timestamp":"2026-05-07T00:01:01Z","eventType":"response_decision","payload":{"run_id":"run-suspicious-block","source":"FILE_ACTIVITY_HEURISTIC","risk_score":0.95,"decision":"block","features":{"created_count":0,"changed_count":150,"deleted_count":0,"renamed_count":0,"total_events":150,"unique_extension_count":1,"unique_directory_count":1,"estimated_write_intensity":30.0}}}""",
             """{"timestamp":"2026-05-07T00:01:02Z","eventType":"simulator_scenario_end","payload":{"scenario":"suspicious-mass-write","run_id":"run-suspicious-block","finished_at":"2026-05-07T00:01:02Z","summary_path":"logs/simulator_runs/run-suspicious-block.json"}}""",
             """{"timestamp":"2026-05-07T00:02:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"suspicious-rename","run_id":"run-suspicious-allow","target_directory":"C:\\RansomwareDefenseTest","started_at":"2026-05-07T00:02:00Z"}}""",
-            """{"timestamp":"2026-05-07T00:02:01Z","eventType":"response_decision","payload":{"source":"REST_SYSMON","image":"C:\\Tools\\rename.exe","processId":300,"ransomware_probability":0.1,"decision":"allow"}}""",
+            """{"timestamp":"2026-05-07T00:02:01Z","eventType":"response_decision","payload":{"run_id":"run-suspicious-allow","source":"REST_SYSMON","image":"C:\\Tools\\rename.exe","processId":300,"ransomware_probability":0.1,"decision":"allow"}}""",
             """{"timestamp":"2026-05-07T00:02:02Z","eventType":"simulator_scenario_end","payload":{"scenario":"suspicious-rename","run_id":"run-suspicious-allow","finished_at":"2026-05-07T00:02:02Z","summary_path":"logs/simulator_runs/run-suspicious-allow.json"}}"""
         ]);
 
@@ -308,9 +334,9 @@ public sealed class DetectionReportServiceTests : IDisposable
             """{"timestamp":"2026-05-07T00:00:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"controlled-real-encryption","run_id":"run-encryption","target_directory":"C:\\RansomwareDefenseTest","started_at":"2026-05-07T00:00:00Z"}}"""
         };
         lines.AddRange(Enumerable.Range(0, 13).Select(index =>
-            $"{{\"timestamp\":\"2026-05-07T00:00:{(index + 1):00}Z\",\"eventType\":\"response_decision\",\"payload\":{{\"source\":\"FILE_ACTIVITY_HEURISTIC\",\"risk_score\":0.10,\"decision\":\"allow\"}}}}"));
+            $"{{\"timestamp\":\"2026-05-07T00:00:{(index + 1):00}Z\",\"eventType\":\"response_decision\",\"payload\":{{\"run_id\":\"run-encryption\",\"source\":\"FILE_ACTIVITY_HEURISTIC\",\"risk_score\":0.10,\"decision\":\"allow\"}}}}"));
         lines.AddRange(Enumerable.Range(0, 5).Select(index =>
-            $"{{\"timestamp\":\"2026-05-07T00:00:{(index + 14):00}Z\",\"eventType\":\"response_decision\",\"payload\":{{\"source\":\"FILE_ACTIVITY_HEURISTIC\",\"risk_score\":0.95,\"decision\":\"block\"}}}}"));
+            $"{{\"timestamp\":\"2026-05-07T00:00:{(index + 14):00}Z\",\"eventType\":\"response_decision\",\"payload\":{{\"run_id\":\"run-encryption\",\"source\":\"FILE_ACTIVITY_HEURISTIC\",\"risk_score\":0.95,\"decision\":\"block\"}}}}"));
         lines.Add("""{"timestamp":"2026-05-07T00:00:20Z","eventType":"simulator_scenario_end","payload":{"scenario":"controlled-real-encryption","run_id":"run-encryption","finished_at":"2026-05-07T00:00:20Z","summary_path":"logs/simulator_runs/run-encryption.json"}}""");
         await File.WriteAllLinesAsync(logPath, lines);
 
@@ -339,17 +365,17 @@ public sealed class DetectionReportServiceTests : IDisposable
         await File.WriteAllLinesAsync(logPath,
         [
             """{"timestamp":"2026-05-07T00:00:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"suspicious-mass-write","run_id":"mass","started_at":"2026-05-07T00:00:00Z"}}""",
-            """{"timestamp":"2026-05-07T00:00:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.7}}""",
-            """{"timestamp":"2026-05-07T00:00:02Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.7}}""",
-            """{"timestamp":"2026-05-07T00:00:03Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.7}}""",
-            """{"timestamp":"2026-05-07T00:00:04Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"allow","risk_score":0.1}}""",
+            """{"timestamp":"2026-05-07T00:00:01Z","eventType":"response_decision","payload":{"run_id":"mass","source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.7}}""",
+            """{"timestamp":"2026-05-07T00:00:02Z","eventType":"response_decision","payload":{"run_id":"mass","source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.7}}""",
+            """{"timestamp":"2026-05-07T00:00:03Z","eventType":"response_decision","payload":{"run_id":"mass","source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.7}}""",
+            """{"timestamp":"2026-05-07T00:00:04Z","eventType":"response_decision","payload":{"run_id":"mass","source":"FILE_ACTIVITY_HEURISTIC","decision":"allow","risk_score":0.1}}""",
             """{"timestamp":"2026-05-07T00:00:05Z","eventType":"simulator_scenario_end","payload":{"scenario":"suspicious-mass-write","run_id":"mass","finished_at":"2026-05-07T00:00:05Z","summary_path":"logs/simulator_runs/mass.json"}}""",
             """{"timestamp":"2026-05-07T00:01:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"suspicious-rename","run_id":"rename","started_at":"2026-05-07T00:01:00Z"}}""",
-            """{"timestamp":"2026-05-07T00:01:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"block","risk_score":0.9}}""",
-            """{"timestamp":"2026-05-07T00:01:02Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"allow","risk_score":0.1}}""",
+            """{"timestamp":"2026-05-07T00:01:01Z","eventType":"response_decision","payload":{"run_id":"rename","source":"FILE_ACTIVITY_HEURISTIC","decision":"block","risk_score":0.9}}""",
+            """{"timestamp":"2026-05-07T00:01:02Z","eventType":"response_decision","payload":{"run_id":"rename","source":"FILE_ACTIVITY_HEURISTIC","decision":"allow","risk_score":0.1}}""",
             """{"timestamp":"2026-05-07T00:01:03Z","eventType":"simulator_scenario_end","payload":{"scenario":"suspicious-rename","run_id":"rename","finished_at":"2026-05-07T00:01:03Z","summary_path":"logs/simulator_runs/rename.json"}}""",
             """{"timestamp":"2026-05-07T00:02:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"benign-small","run_id":"benign-warn","started_at":"2026-05-07T00:02:00Z"}}""",
-            """{"timestamp":"2026-05-07T00:02:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.4}}""",
+            """{"timestamp":"2026-05-07T00:02:01Z","eventType":"response_decision","payload":{"run_id":"benign-warn","source":"FILE_ACTIVITY_HEURISTIC","decision":"warn","risk_score":0.4}}""",
             """{"timestamp":"2026-05-07T00:02:02Z","eventType":"simulator_scenario_end","payload":{"scenario":"benign-small","run_id":"benign-warn","finished_at":"2026-05-07T00:02:02Z","summary_path":"logs/simulator_runs/benign-warn.json"}}"""
         ]);
 
@@ -396,7 +422,7 @@ public sealed class DetectionReportServiceTests : IDisposable
         await File.WriteAllLinesAsync(logPath,
         [
             """{"timestamp":"2026-05-07T00:00:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"controlled-termination-demo","run_id":"run-controlled","target_directory":"C:\\RansomwareDefenseTest","started_at":"2026-05-07T00:00:00Z"}}""",
-            """{"timestamp":"2026-05-07T00:00:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","risk_score":0.95,"decision":"block","features":{"renamed_count":80}}}""",
+            """{"timestamp":"2026-05-07T00:00:01Z","eventType":"response_decision","payload":{"run_id":"run-controlled","source":"FILE_ACTIVITY_HEURISTIC","risk_score":0.95,"decision":"block","features":{"renamed_count":80}}}""",
             $"{{\"timestamp\":\"2026-05-07T00:00:03Z\",\"eventType\":\"simulator_scenario_end\",\"payload\":{{\"scenario\":\"controlled-termination-demo\",\"run_id\":\"run-controlled\",\"finished_at\":\"2026-05-07T00:00:03Z\",\"summary_path\":\"{escapedSummaryPath}\"}}}}"
         ]);
         await File.WriteAllTextAsync(
@@ -429,6 +455,11 @@ public sealed class DetectionReportServiceTests : IDisposable
             "ControlledTerminationDemo: SafeWorker test process was terminated by the response engine.",
             blockedEvent.Action);
         Assert.DoesNotContain("enforcement is not implemented", blockedEvent.Action, StringComparison.OrdinalIgnoreCase);
+
+        await File.WriteAllTextAsync(responseActionsPath, "");
+        var unconfirmed = Assert.Single((await service.BuildTestEvaluationReportAsync()).ScenarioResults);
+        Assert.False(unconfirmed.TestPassed);
+        Assert.Equal("partial_pass", unconfirmed.EvaluationStatus);
     }
 
     [Fact]
@@ -439,10 +470,10 @@ public sealed class DetectionReportServiceTests : IDisposable
         await File.WriteAllLinesAsync(logPath,
         [
             """{"timestamp":"2026-05-07T00:00:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"benign-document-editing","run_id":"run-doc","target_directory":"C:\\RansomwareDefenseTest","started_at":"2026-05-07T00:00:00Z"}}""",
-            """{"timestamp":"2026-05-07T00:00:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","risk_score":0.1,"decision":"allow","features":{"total_events":10}}}""",
+            """{"timestamp":"2026-05-07T00:00:01Z","eventType":"response_decision","payload":{"run_id":"run-doc","source":"FILE_ACTIVITY_HEURISTIC","risk_score":0.1,"decision":"allow","features":{"total_events":10}}}""",
             """{"timestamp":"2026-05-07T00:00:02Z","eventType":"simulator_scenario_end","payload":{"scenario":"benign-document-editing","run_id":"run-doc","finished_at":"2026-05-07T00:00:02Z","summary_path":"missing-doc.json"}}""",
             """{"timestamp":"2026-05-07T00:01:00Z","eventType":"simulator_scenario_start","payload":{"scenario":"benign-photo-import","run_id":"run-photo","target_directory":"C:\\RansomwareDefenseTest","started_at":"2026-05-07T00:01:00Z"}}""",
-            """{"timestamp":"2026-05-07T00:01:01Z","eventType":"response_decision","payload":{"source":"FILE_ACTIVITY_HEURISTIC","risk_score":0.5,"decision":"warn","features":{"total_events":120}}}""",
+            """{"timestamp":"2026-05-07T00:01:01Z","eventType":"response_decision","payload":{"run_id":"run-photo","source":"FILE_ACTIVITY_HEURISTIC","risk_score":0.5,"decision":"warn","features":{"total_events":120}}}""",
             """{"timestamp":"2026-05-07T00:01:02Z","eventType":"simulator_scenario_end","payload":{"scenario":"benign-photo-import","run_id":"run-photo","finished_at":"2026-05-07T00:01:02Z","summary_path":"missing-photo.json"}}"""
         ]);
 

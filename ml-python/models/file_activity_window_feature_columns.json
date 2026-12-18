@@ -1,0 +1,12 @@
+[
+  "window_seconds",
+  "file_create_count",
+  "file_change_count",
+  "file_delete_count",
+  "file_rename_count",
+  "total_file_events",
+  "unique_extensions_count",
+  "unique_directories_count",
+  "estimated_write_intensity",
+  "process_count_started"
+]

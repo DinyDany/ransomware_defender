@@ -12,7 +12,9 @@ public sealed class ProfileValidator
         "ControlledTerminationDemo",
         "ControlledEncryptionDemo",
         "IsolatedLabEnforced",
-        "IsolatedLabObserveOnly"
+        "IsolatedLabObserveOnly",
+        "SilradProcessEvents",
+        "SilradProcessEventsEnforced"
     };
 
     public ProfileValidationResult Validate(AgentOptions options)
@@ -41,13 +43,31 @@ public sealed class ProfileValidator
         var isIsolatedLabEnforced = string.Equals(
             requestedProfile,
             "IsolatedLabEnforced",
-            StringComparison.OrdinalIgnoreCase);
+            StringComparison.OrdinalIgnoreCase)
+            || string.Equals(requestedProfile, "SilradProcessEventsEnforced", StringComparison.OrdinalIgnoreCase);
         var isIsolatedLabObserveOnly = string.Equals(
             requestedProfile,
             "IsolatedLabObserveOnly",
             StringComparison.OrdinalIgnoreCase);
         var isControlledSafeWorkerDemo = isControlledTerminationDemo || isControlledEncryptionDemo;
-        var isIsolatedLabProfile = isIsolatedLabEnforced || isIsolatedLabObserveOnly;
+        var isIsolatedLabProfile = isIsolatedLabEnforced || isIsolatedLabObserveOnly
+            || string.Equals(requestedProfile, "SilradProcessEvents", StringComparison.OrdinalIgnoreCase);
+
+        if (requestedProfile.StartsWith("SilradProcessEvents", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!options.Model.IsProcessEventModel || !string.Equals(options.Model.Mode, "REST", StringComparison.OrdinalIgnoreCase)
+                || !new Uri(options.Model.RestEndpoint).AbsolutePath.TrimEnd('/').Equals("/predict-process-events", StringComparison.Ordinal))
+                throw new InvalidOperationException("SILRAD process event profiles require the process event schema and /predict-process-events REST endpoint.");
+            if (options.SysmonFiltering.IgnoreEventCodes.Count > 0 || options.SysmonFiltering.OnlyEvaluateEventCodes.Count > 0)
+                throw new InvalidOperationException("Process event model event codes are fixed by the shared schema; event-code filtering would change its inputs.");
+            if (options.SilradModel.DecisionMode is not ("ReportingOnly" or "MlAdvisory" or "MlEnforced"))
+                throw new InvalidOperationException("Unsupported process event decision mode.");
+            options.SilradModel.Aggregation.Enabled = false;
+            options.SilradModel.Aggregation.EnforcementEnabled = false;
+            options.Monitoring.EnableFileActivityMonitor = false;
+            options.FileActivityModel.EnableFileActivityModel = false;
+            warnings.Add("Experimental SILRAD process event model; consult the held-out results before interpreting detections as protection.");
+        }
 
         if (isControlledSafeWorkerDemo)
         {

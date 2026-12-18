@@ -1,0 +1,28 @@
+{
+  "schema_hash": "09f45ff5c5e67db879a474209795cf50f18bc128611a045924d2d8f76e33b6b7",
+  "events": [1, 7, 7, 11, 11, 11, 23, 13],
+  "features": {
+    "event_count": 8,
+    "unique_event_code_count": 5,
+    "event_1_count": 1,
+    "event_7_count": 2,
+    "event_10_count": 0,
+    "event_11_count": 3,
+    "event_12_count": 0,
+    "event_13_count": 1,
+    "event_17_count": 0,
+    "event_22_count": 0,
+    "event_23_count": 1,
+    "event_25_count": 0,
+    "event_1_ratio": 0.125,
+    "event_7_ratio": 0.25,
+    "event_10_ratio": 0,
+    "event_11_ratio": 0.375,
+    "event_12_ratio": 0,
+    "event_13_ratio": 0.125,
+    "event_17_ratio": 0,
+    "event_22_ratio": 0,
+    "event_23_ratio": 0.125,
+    "event_25_ratio": 0
+  }
+}

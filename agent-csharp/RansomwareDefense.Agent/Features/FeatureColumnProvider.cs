@@ -12,6 +12,9 @@ public sealed class FeatureColumnProvider(
 
     public IReadOnlyList<string> GetFeatureColumns()
     {
+        if (_options.Model.IsProcessEventModel)
+            return ProcessEventSchema.For(_options.Model).FeatureColumns;
+
         var path = ResolveFeatureColumnsPath(_options.Model.FeatureColumnsPath);
         if (!File.Exists(path))
         {

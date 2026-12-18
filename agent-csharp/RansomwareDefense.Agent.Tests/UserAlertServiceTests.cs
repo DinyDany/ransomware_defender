@@ -165,6 +165,13 @@ public sealed class UserAlertServiceTests : IDisposable
     {
         public List<RansomwareDefense.Agent.Alerts.AlertRecord> Alerts { get; } = [];
 
+        public Task<ResponseActionRecord?> HandleAggregateBlockAsync(
+            AggregateBlockDecision decision,
+            CancellationToken cancellationToken)
+        {
+            return Task.FromResult<ResponseActionRecord?>(null);
+        }
+
         public Task HandleAsync(
             RansomwareDefense.Agent.Alerts.AlertRecord alert,
             CancellationToken cancellationToken)

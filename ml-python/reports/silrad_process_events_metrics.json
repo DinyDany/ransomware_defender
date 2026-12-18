@@ -1,0 +1,340 @@
+{
+  "representation": "silrad_process_events_v1",
+  "schema_hash": "09f45ff5c5e67db879a474209795cf50f18bc128611a045924d2d8f76e33b6b7",
+  "schema": {
+    "representation": "silrad_process_events_v1",
+    "event_codes": [
+      1,
+      7,
+      10,
+      11,
+      12,
+      13,
+      17,
+      22,
+      23,
+      25
+    ],
+    "window_events": 32,
+    "min_events": 8,
+    "stride_events": 8
+  },
+  "trained_at": "2026-12-08T20:04:46.572751+00:00",
+  "data_sources": [
+    {
+      "file": "fasttext-trainmodel.csv",
+      "sha256": "b1f28207b37be733e31dcb3981ef34417a301418e25771a84ad708211f591e6e"
+    },
+    {
+      "file": "fasttext-testmodel.csv",
+      "sha256": "02938479c89c139f0a87a821726bd87a62b7de20df6451e04696ca9c947f8f5d"
+    }
+  ],
+  "data_policy": "Only published SILRAD CSV data; no simulator or live malware training data",
+  "training_data_audit": {
+    "input_rows": 39999,
+    "input_rows_by_class": {
+      "0": 38818,
+      "1": 1181
+    },
+    "overlap_removed_rows": 0,
+    "overlap_removed_groups": 0,
+    "invalid_removed_rows": 0,
+    "ambiguous_removed_groups": 50,
+    "ambiguous_removed_rows": 4220,
+    "unsupported_event_rows": 9632,
+    "short_removed_groups": 1083,
+    "short_removed_rows": 2760,
+    "retained_groups": 209,
+    "retained_rows": 23387,
+    "retained_groups_by_class": {
+      "0": 181,
+      "1": 28
+    }
+  },
+  "test_data_audit": {
+    "input_rows": 156841,
+    "input_rows_by_class": {
+      "0": 137312,
+      "1": 19529
+    },
+    "overlap_removed_rows": 53759,
+    "overlap_removed_groups": 87,
+    "invalid_removed_rows": 0,
+    "ambiguous_removed_groups": 75,
+    "ambiguous_removed_rows": 8868,
+    "unsupported_event_rows": 1174,
+    "short_removed_groups": 6342,
+    "short_removed_rows": 16015,
+    "retained_groups": 746,
+    "retained_rows": 77025,
+    "retained_groups_by_class": {
+      "0": 449,
+      "1": 297
+    }
+  },
+  "split": {
+    "seed": 42,
+    "validation_fraction": 0.25,
+    "train_processes": 156,
+    "validation_processes": 53,
+    "test_processes": 746,
+    "train_windows": 1959,
+    "validation_windows": 893,
+    "test_windows": 9349,
+    "overlapping_guids": 0,
+    "group_key": "encoded ProcessGuid as an opaque token",
+    "test_policy": "Official test CSV after removal of all GUIDs present in the official training CSV"
+  },
+  "threshold_selection": {
+    "partition": "validation only",
+    "unit": "process maximum window probability",
+    "warn_max_fpr": 0.1,
+    "block_max_fpr": 0.01,
+    "warn_threshold": 0.9626877233213337,
+    "block_threshold": 0.9877030901211272
+  },
+  "validation_process_block": {
+    "samples": 53,
+    "threshold": 0.9877030901211272,
+    "confusion_matrix": [
+      [
+        46,
+        0
+      ],
+      [
+        6,
+        1
+      ]
+    ],
+    "precision": 1.0,
+    "recall": 0.14285714285714285,
+    "f1": 0.25,
+    "false_positive_rate": 0.0,
+    "roc_auc": 0.8819875776397516,
+    "average_precision": 0.4982933732933733,
+    "false_negatives": 6,
+    "true_positives": 1,
+    "recall_wilson_95": [
+      0.02567962434474355,
+      0.5131278292743189
+    ],
+    "false_positive_rate_wilson_95": [
+      0.0,
+      0.07707356308558039
+    ]
+  },
+  "test_window_block": {
+    "samples": 9349,
+    "threshold": 0.9877030901211272,
+    "confusion_matrix": [
+      [
+        7508,
+        0
+      ],
+      [
+        1834,
+        7
+      ]
+    ],
+    "precision": 1.0,
+    "recall": 0.0038022813688212928,
+    "f1": 0.007575757575757576,
+    "false_positive_rate": 0.0,
+    "roc_auc": 0.24642369522482194,
+    "average_precision": 0.17132300960869673,
+    "false_negatives": 1834,
+    "true_positives": 7,
+    "recall_wilson_95": [
+      0.001843039838740301,
+      0.007827958574369511
+    ],
+    "false_positive_rate_wilson_95": [
+      0.0,
+      0.000511387100187443
+    ]
+  },
+  "test_process_block": {
+    "samples": 746,
+    "threshold": 0.9877030901211272,
+    "confusion_matrix": [
+      [
+        449,
+        0
+      ],
+      [
+        290,
+        7
+      ]
+    ],
+    "precision": 1.0,
+    "recall": 0.02356902356902357,
+    "f1": 0.046052631578947366,
+    "false_positive_rate": 0.0,
+    "roc_auc": 0.6781287260129132,
+    "average_precision": 0.5636301529056044,
+    "false_negatives": 290,
+    "true_positives": 7,
+    "recall_wilson_95": [
+      0.0114627442740084,
+      0.04784244222067581
+    ],
+    "false_positive_rate_wilson_95": [
+      8.673617379884035e-19,
+      0.008483010435259591
+    ]
+  },
+  "test_process_warn": {
+    "samples": 746,
+    "threshold": 0.9626877233213337,
+    "confusion_matrix": [
+      [
+        412,
+        37
+      ],
+      [
+        260,
+        37
+      ]
+    ],
+    "precision": 0.5,
+    "recall": 0.12457912457912458,
+    "f1": 0.19946091644204852,
+    "false_positive_rate": 0.08240534521158129,
+    "roc_auc": 0.6781287260129132,
+    "average_precision": 0.5636301529056044,
+    "false_negatives": 260,
+    "true_positives": 37,
+    "recall_wilson_95": [
+      0.09174893828537817,
+      0.1669968447121999
+    ],
+    "false_positive_rate_wilson_95": [
+      0.06037458960219691,
+      0.11152102044952325
+    ]
+  },
+  "test_process_fixed_0_5": {
+    "samples": 746,
+    "threshold": 0.5,
+    "confusion_matrix": [
+      [
+        337,
+        112
+      ],
+      [
+        118,
+        179
+      ]
+    ],
+    "precision": 0.6151202749140894,
+    "recall": 0.6026936026936027,
+    "f1": 0.608843537414966,
+    "false_positive_rate": 0.24944320712694878,
+    "roc_auc": 0.6781287260129132,
+    "average_precision": 0.5636301529056044,
+    "false_negatives": 118,
+    "true_positives": 179,
+    "recall_wilson_95": [
+      0.5460711898086829,
+      0.6566934166359258
+    ],
+    "false_positive_rate_wilson_95": [
+      0.21165981389348554,
+      0.29147755213754667
+    ]
+  },
+  "dummy_test_window": {
+    "samples": 9349,
+    "threshold": 0.5,
+    "confusion_matrix": [
+      [
+        7508,
+        0
+      ],
+      [
+        1841,
+        0
+      ]
+    ],
+    "precision": 0.0,
+    "recall": 0.0,
+    "f1": 0.0,
+    "false_positive_rate": 0.0,
+    "roc_auc": 0.5,
+    "average_precision": 0.19691945662637717,
+    "false_negatives": 1841,
+    "true_positives": 0,
+    "recall_wilson_95": [
+      0.0,
+      0.002082270431601076
+    ],
+    "false_positive_rate_wilson_95": [
+      0.0,
+      0.000511387100187443
+    ]
+  },
+  "model_parameters": {
+    "bootstrap": true,
+    "ccp_alpha": 0.0,
+    "class_weight": "balanced",
+    "criterion": "gini",
+    "max_depth": 10,
+    "max_features": "sqrt",
+    "max_leaf_nodes": null,
+    "max_samples": null,
+    "min_impurity_decrease": 0.0,
+    "min_samples_leaf": 3,
+    "min_samples_split": 2,
+    "min_weight_fraction_leaf": 0.0,
+    "monotonic_cst": null,
+    "n_estimators": 200,
+    "n_jobs": 1,
+    "oob_score": false,
+    "random_state": 42,
+    "verbose": 0,
+    "warm_start": false
+  },
+  "feature_importance": {
+    "event_1_ratio": 0.17616205309938876,
+    "event_1_count": 0.1392059869303114,
+    "event_13_count": 0.09203960558249519,
+    "event_12_count": 0.08281533223750888,
+    "event_12_ratio": 0.07683439607429424,
+    "event_7_ratio": 0.06085369111017897,
+    "event_13_ratio": 0.05650710237747135,
+    "event_7_count": 0.054498019063078745,
+    "event_11_count": 0.03979827333781575,
+    "event_11_ratio": 0.03661970556412375,
+    "event_count": 0.03608067070133659,
+    "unique_event_code_count": 0.030019855093003183,
+    "event_17_ratio": 0.02557549812859758,
+    "event_17_count": 0.0186064454746325,
+    "event_23_count": 0.017433059331946044,
+    "event_23_ratio": 0.016715504979589905,
+    "event_22_count": 0.015901014561822323,
+    "event_25_ratio": 0.012706008786142356,
+    "event_22_ratio": 0.008493642224428395,
+    "event_25_count": 0.0018271193887942152,
+    "event_10_ratio": 0.0006847164310708347,
+    "event_10_count": 0.0006222995219690055
+  },
+  "environment": {
+    "python": "3.13.2",
+    "pandas": "3.0.2",
+    "numpy": "2.4.4",
+    "scikit-learn": "1.8.0",
+    "joblib": "1.5.3",
+    "fastapi": "0.136.1",
+    "uvicorn": "0.46.0",
+    "pydantic": "2.13.4"
+  },
+  "limitations": [
+    "Encoded GUIDs are surrogate groups; original execution and family identifiers are unavailable",
+    "CSV row order is used within a group; real event timestamps are unavailable",
+    "Excluded ambiguous and short groups limit population coverage",
+    "Process scores describe the retained dataset and are not an endpoint-day false alarm rate",
+    "No encryption prevention, real-time latency, or AvosLocker-specific protection claim is established"
+  ],
+  "model_sha256": "8375365544a8861f282d44b3055fa4eccd275d3613e719cefaa27306a61725d4"
+}

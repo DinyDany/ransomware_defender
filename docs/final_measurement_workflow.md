@@ -1,284 +1,283 @@
-# Vegso ketlepcsos meresi workflow
+# Kétlépcsős mérés a DemoSafe és a ControlledTerminationDemo profillal
 
-Ez a workflow kulon kezeli a normal DemoSafe detektalasi merest es a ControlledTerminationDemo kontrollalt SafeWorker leallitasi demonstraciot. A ket meres szandekosan kulon fut: a DemoSafe vegig DryRun, a ControlledTerminationDemo pedig csak a sajat, artalmatlan `RansomwareDefense.SafeWorker` tesztfolyamatra engedelyez kontrollalt leallitast.
+A DemoSafe mérés megfigyelő módban (`DryRun`) dokumentálja a felismerést. A ControlledTerminationDemo külön futásban ellenőrzi a kijelölt `RansomwareDefense.SafeWorker` tesztfolyamat leállítását. A két mérés eredményét közös csomag foglalja össze. A böngészős indítást a [vezérlő útmutatója](local_controller.md) ismerteti.
 
-## 1. DemoSafe meres futtatasa
+## 1. Mérés a DemoSafe profillal
 
-Opcionalis elokeszites: ha a szakdolgozati mereshez file-activity-window ML eredmenyeket is szeretnel dokumentalni, gyujts tanitoadatot es tanitsd ujra a modellt a vegso meres elott:
+Ha a szakdolgozatban a fájlműveleteket időablakonként értékelő gépi tanulási modell eredményeit is bemutatod, a végső mérés előtt gyűjts tanítóadatokat, és tanítsd újra a modellt.
 
 ```powershell
 .\scripts\run_training_data_collection.ps1
 .\scripts\train_file_activity_model.ps1
 ```
 
-Ellenorzes:
+Ellenőrizd a modell metaadatait.
 
 ```powershell
 Get-Content .\ml-python\models\file_activity_model_metadata.json
 ```
 
-Ha kifejezetten false positive elemzéshez és modellbővítéshez több benign/suspicious safe mintát szeretnél gyűjteni, használd az extended adatgyűjtést:
+A téves riasztások elemzéséhez és a modell bővítéséhez a kibővített adatgyűjtéssel több ártalmatlan és gyanúsnak tűnő, biztonságos tesztmintát gyűjthetsz.
 
 ```powershell
 .\scripts\run_training_data_collection_extended.ps1
 ```
 
-Ez alapból 10 ismétlést futtat, megőrzi a korábbi `logs\training\file_activity_training_windows.csv` fájlt, és `logs\training\training_data_collection_summary.json` összefoglalót készít.
+A szkript alapértelmezés szerint 10 ismétlést futtat. Megőrzi a korábbi `logs\training\file_activity_training_windows.csv` fájlt, és összesítést készít a `logs\training\training_data_collection_summary.json` fájlban.
 
-Ez a lepes csak artalmatlan SafeSimulator szcenariokat futtat DemoSafe modban. A ControlledTerminationDemo nem resze az adatgyujtesnek.
+Ez a lépés csak ártalmatlan SafeSimulator-forgatókönyveket futtat DemoSafe módban. A ControlledTerminationDemo kimarad az adatgyűjtésből.
 
-1. Ellenorizd az aktualis profilt:
+1. Ellenőrizd az aktuális profilt.
 
 ```powershell
 .\scripts\print_current_profile.ps1
 ```
 
-2. Allitsd az agent profilt `DemoSafe` ertekre az `agent-csharp\RansomwareDefense.Agent\appsettings.json` fajlban, majd inditsd ujra az agentet.
+2. Állítsd az agent profilját `DemoSafe` értékre az `agent-csharp\RansomwareDefense.Agent\appsettings.json` fájlban, majd indítsd újra az agentet.
 
-3. Torold az aktualis meresi logokat, hogy ControlledTerminationDemo eredmeny ne keveredjen a DemoSafe meresbe:
+3. Töröld az aktuális mérési naplókat, hogy a ControlledTerminationDemo eredményei ne keveredjenek a DemoSafe mérés adataival.
 
 ```powershell
 .\scripts\clear_measurement_logs.ps1
 ```
 
-Alapertelmezetten ez nem torli a `logs\training\file_activity_training_windows.csv` tanitoadatot, es nem torli az archivumokat (`logs\runs`, `logs\thesis_exports`, `logs\final_measurements`).
+A szkript alapértelmezés szerint megőrzi a `logs\training\file_activity_training_windows.csv` tanítóadatokat és az archívumokat (`logs\runs`, `logs\thesis_exports`, `logs\final_measurements`).
 
-4. Inditsd a Python inference API-t:
+4. Indítsd el a modell előrejelzéseit kiszolgáló Python API-t.
 
 ```powershell
 cd ml-python
 python -m uvicorn src.inference_api:app --host 127.0.0.1 --port 8000
 ```
 
-5. Egy masik PowerShell ablakban inditsd a C# agentet:
+5. Egy másik PowerShell-ablakban indítsd el a C#-agentet.
 
 ```powershell
 dotnet run --project .\agent-csharp\RansomwareDefense.Agent
 ```
 
-6. Futtasd a normal biztonsagos szcenariokat:
+6. Futtasd a szokásos biztonságos forgatókönyveket.
 
 ```powershell
 .\scripts\run_safe_tests.ps1 -CleanLogs $true
 ```
 
-7. Exportald a szokasos riportokat. A dashboardnal adj meg meresi azonositot, hogy a fejlécbol egyertelmu legyen, melyik merest nezed:
+7. Készítsd el a jelentéseket a mérés saját metaadataival. A mérés azonosítóját a `run_metadata.json` fájl tartalmazza.
 
 ```powershell
 .\scripts\export_test_report.ps1
-.\scripts\export_dashboard.ps1 -MeasurementName "DemoSafe thesis measurement" -MeasurementType "DemoSafe safe test" -MeasurementId "20260509_final_DemoSafe"
+.\scripts\export_dashboard.ps1 -InputDirectory .\logs
 .\scripts\export_thesis_package.ps1 -InputDirectory .\logs
 ```
 
-8. Exportald a DemoSafe profilt a vegso meresi csomagba. Jegyezd meg a `MeasurementName` erteket, mert ugyanezt kell hasznalni a ControlledTerminationDemo meresnel is:
+8. Exportáld a DemoSafe mérés eredményeit a végső mérési csomagba. Jegyezd fel a `MeasurementName` értékét, mert a ControlledTerminationDemo mérésnél is ugyanezt kell használnod.
 
 ```powershell
-.\scripts\export_final_measurement_package.ps1 -MeasurementName "20260509_final"
+.\scripts\export_final_measurement_package.ps1 -MeasurementName "demo_es_leallitas"
 ```
 
-## 2. ControlledTerminationDemo meres futtatasa
+## 2. Mérés a ControlledTerminationDemo profillal
 
-1. Allitsd az agent profilt `ControlledTerminationDemo` ertekre az `appsettings.json` fajlban.
+1. Állítsd az agent profilját `ControlledTerminationDemo` értékre az `appsettings.json` fájlban.
 
-2. Torold az aktualis meresi logokat, hogy a DemoSafe eredmenyek ne keveredjenek a controlled termination demonstracioba:
+2. Töröld az aktuális mérési naplókat, hogy a DemoSafe eredményei ne keveredjenek az ellenőrzött leállítás adataival.
 
 ```powershell
 .\scripts\clear_measurement_logs.ps1
 ```
 
-3. Inditsd ujra az agentet, majd ellenorizd a profilt:
+3. Indítsd újra az agentet, majd ellenőrizd a profilt.
 
 ```powershell
 .\scripts\print_current_profile.ps1
 ```
 
-4. Futtasd a kontrollalt SafeWorker demonstraciot:
+4. Futtasd a SafeWorker ellenőrzött leállítását bemutató tesztet.
 
 ```powershell
 dotnet run --project .\simulator\RansomwareDefense.SafeSimulator -- controlled-termination-demo
 ```
 
-5. Exportald a kontrollalt leallitasi riportot:
+5. Exportáld az ellenőrzött leállítás jelentését.
 
 ```powershell
 .\scripts\export_controlled_termination_report.ps1
 ```
 
-6. Exportald a tobbi riportot:
+6. Exportáld a többi jelentést.
 
 ```powershell
 .\scripts\export_test_report.ps1
-.\scripts\export_dashboard.ps1 -MeasurementName "Controlled termination thesis measurement" -MeasurementType "Controlled termination demo" -MeasurementId "20260509_final_ControlledTerminationDemo"
+.\scripts\export_dashboard.ps1 -InputDirectory .\logs
 .\scripts\export_thesis_package.ps1 -InputDirectory .\logs
 ```
 
-7. Exportald a ControlledTerminationDemo profilt ugyanabba a vegso meresi csomagba, ugyanazzal a `MeasurementName` ertekkel:
+7. Exportáld a ControlledTerminationDemo mérés eredményeit ugyanabba a végső mérési csomagba. A `MeasurementName` értéke egyezzen meg a DemoSafe mérésnél megadott névvel.
 
 ```powershell
-.\scripts\export_final_measurement_package.ps1 -MeasurementName "20260509_final"
+.\scripts\export_final_measurement_package.ps1 -MeasurementName "demo_es_leallitas"
 ```
 
-## 3. Visszaallas DemoSafe profilra
+## 3. Visszaállás a DemoSafe profilra
 
-A kontrollalt demonstracio utan allitsd vissza az `appsettings.json` fajlban:
+Az ellenőrzött leállítás bemutatója után állítsd vissza a profilt az `appsettings.json` fájlban.
 
 ```json
 "Profile": "DemoSafe"
 ```
 
-Inditsd ujra az agentet, hogy a biztonsagos DryRun profil legyen aktiv.
+Indítsd újra az agentet, hogy ismét a biztonságos DryRun mód legyen aktív.
 
-## 4. final_measurement_overview.md hasznalata
+## 4. A `final_measurement_overview.md` használata
 
-A vegso ketlepcsos csomag itt jon letre:
+A kétlépcsős mérés végső csomagja az alábbi mappában jön létre.
 
 ```text
 logs\final_measurements\<MeasurementName>\
 ```
 
-A gyokerben talalhato:
+A csomag gyökérmappájában találod az áttekintő fájlt.
 
 ```text
 final_measurement_overview.md
 ```
 
-Ez osszefoglalja:
+Az áttekintés a következőket foglalja össze.
 
-- DemoSafe meres statuszat
-- ControlledTerminationDemo meres statuszat
-- benign baseline es file-activity ML training eredmenyeket, ha a riportok leteznek
-- file-activity ML es heurisztika osszehasonlitasi eredmenyeit, ha a `file_activity_model_comparison_report.json` letezik
-- DemoSafe DryRun eredmenyeit
-- ControlledTerminationDemo SafeWorker-only kontrollalt leallitasi eredmenyet
-- biztonsagi megjegyzeseket
+- A DemoSafe mérés állapota
+- A ControlledTerminationDemo mérés állapota
+- Az ártalmatlan tevékenységek alapmérésének és a fájlműveleteket elemző modell tanításának eredményei, ha elkészültek a jelentések
+- A fájlműveleteket elemző modell és a heurisztika összehasonlítása, ha létezik a `file_activity_model_comparison_report.json` fájl
+- A DemoSafe próbafuttatásának eredményei
+- A kizárólag a SafeWorkerre vonatkozó ellenőrzött leállítás eredménye a ControlledTerminationDemo profilban
+- Biztonsági megjegyzések
 
+Ha az irányítópulton vagy a szakdolgozati exportban a `Mixed/stale measurement data` figyelmeztetés jelenik meg, a `logs\` mappa valószínűleg többféle mérés eredményeit tartalmazza. Ilyenkor futtasd a `clear_measurement_logs.ps1` szkriptet, majd külön-külön exportáld újra a DemoSafe és a ControlledTerminationDemo mérés eredményeit.
 
-Ha a dashboard vagy thesis export `Mixed/stale measurement data` figyelmeztetest mutat, akkor az aktualis `logs\` mappa valoszinuleg tobb meresi tipus eredmenyeit tartalmazza. Ilyenkor futtasd a `clear_measurement_logs.ps1` scriptet, majd exportald ujra kulon a DemoSafe es ControlledTerminationDemo merest.
-
-Ha egy vegso meresi csomag profil mappajabol szeretnel thesis exportot kesziteni, explicit add meg a bemenetet:
+Ha egy végső mérési csomag egyik profilmappájából szeretnél szakdolgozati exportot készíteni, add meg a bemeneti mappát.
 
 ```powershell
 .\scripts\export_thesis_package.ps1 -InputDirectory .\logs\final_measurements\<measurement>\<profile>
 ```
 
-A thesis export nem hasznalja bemeneti forraskent a `logs\thesis_exports` mappat, mert az mar export eredmeny, nem nyers meres.
+A szakdolgozati export a nyers mérési adatokat használja bemenetként. A `logs\thesis_exports` mappa már exportált eredményeket tartalmaz, ezért nem használható erre a célra.
 
-## 4/a. File Activity ML reporting-only eredmenyek ertelmezese
+## 4/a. A fájlműveleteket elemző modell eredményeinek értelmezése
 
-A file-activity-window ML modell jelenleg reporting-only modban fut:
+A fájlműveleteket időablakonként kiértékelő gépi tanulási modell jelenleg csak a jelentésekhez szolgáltat adatokat.
 
-- nem irja felul a `FILE_ACTIVITY_HEURISTIC` donteset
-- nem indit folyamatleallitast
-- a vegso allow/warn/block tovabbra is a heurisztikabol jon
-- az eredmenye csak osszehasonlitasi es kutatasi celra kerul a riportokba
+- Nem írja felül a `FILE_ACTIVITY_HEURISTIC` döntését.
+- Nem kezdeményezi folyamatok leállítását.
+- A végső döntést (`allow`, `warn` vagy `block`) továbbra is a heurisztika hozza meg.
+- A modell eredményei kizárólag összehasonlítási és kutatási célból kerülnek a jelentésekbe.
 
-A fo riport:
+Az összehasonlítás fő jelentése itt található.
 
 ```text
 logs\file_activity_model_comparison_report.json
 ```
 
-Fontos mezok:
+A legfontosabb mezők jelentése
 
-- `agreement_count`: heurisztika es ML azonos sulyossagot jelzett
-- `disagreement_count`: elteres volt
-- `ml_higher_count`: az ML magasabb sulyossagot javasolt
-- `heuristic_higher_count`: a heurisztika volt szigorubb
-- `model_unavailable_count`: a modell/API nem adott hasznalhato eredmenyt
-- `scenario_breakdown`: scenario szerinti bontas, peldaul `benign-project-build`
-- `latest_disagreements`: az elteresek scenario metaadatai (`scenario`, `scenario_type`, `label`, `expected_result`, `run_id`)
+- `agreement_count` – Hány esetben jelzett azonos súlyosságot a heurisztika és a modell.
+- `disagreement_count` – Hány esetben tért el a két értékelés.
+- `ml_higher_count` – Hány esetben javasolt a modell magasabb súlyossági szintet.
+- `heuristic_higher_count` – Hány esetben volt szigorúbb a heurisztika.
+- `model_unavailable_count` – Hányszor nem adott használható eredményt a modell vagy az API.
+- `scenario_breakdown` – Eredmények forgatókönyvenkénti bontásban, például a `benign-project-build` tesztre.
+- `latest_disagreements` – A legutóbbi eltérésekhez tartozó forgatókönyvek metaadatai (`scenario`, `scenario_type`, `label`, `expected_result`, `run_id`).
 
-Szakdolgozati ertelmezes: ez a riport a kesobbi decision fusion elokeszitese, vagyis annak vizsgalata, hogy a tanitott modell hogyan viszonyul a jelenlegi biztonsagi heurisztikahoz.
+A jelentés alapján a szakdolgozatban összehasonlítható a tanított modell és a jelenlegi biztonsági heurisztika értékelése. Ez az elemzés előkészíti a két eljárás döntéseinek későbbi egyesítését.
 
-## 4/b. False positive analysis
+## 4/b. A téves riasztások elemzése
 
-A joindulatu baseline meres utan a `logs\benign_baseline_report.json` `false_positive_analysis` resze mutatja, mely benign szcenariok kaptak teves block dontest. A `benign-project-build` tipikusan `build_or_cache_activity` kategoriaba kerulhet: sok create/change esemeny rovid idon belul, de nem ransomware-szeru rename/delete minta.
+Az ártalmatlan tevékenységek alapmérése után a `logs\benign_baseline_report.json` fájl `false_positive_analysis` része mutatja meg, mely ártalmatlan forgatókönyveknél javasolt tévesen blokkolást a rendszer. A `benign-project-build` gyakran a `build_or_cache_activity` kategóriába kerül. Ilyenkor rövid idő alatt sok fájl jön létre vagy változik meg, de a zsarolóvírusokra jellemző tömeges átnevezés és törlés elmarad.
 
-Fontos: ezt nem globalis block kuszob emelessel kezeljuk elsokent. A javasolt workflow tobb joindulatu build/cache training ablak gyujtese, majd a file-activity-window modell ujratanitasa es reporting-only osszehasonlitasa.
+A teljes rendszerre érvényes blokkolási küszöböt első lépésként hagyd változatlanul. Gyűjts több tanítási időablakot ártalmatlan fordítási és gyorsítótárazási műveletekről, majd tanítsd újra a modellt. Az új eredményeket a jelentésekben hasonlítsd össze a heurisztika döntéseivel, a tényleges döntéshozatal módosítása nélkül.
 
-A build/cache-like downgrade nem whitelist, es nem a scenario nev alapjan mukodik. Csak altalanos path/kiterjesztes jeleket hasznal (`bin`, `obj`, `cache`, `tmp`, `node_modules`, `dist`, `build`, `target`, `packages`, `.dll`, `.pdb`, `.obj`, `.cache`, `.tmp`, `.log`), es csak akkor csokkentheti a block dontest warnra, ha a rename/delete aktivitás alacsony. Tomeges rename/delete vagy gyanus extension-change tovabbra is blockolhato.
+A fordításra vagy gyorsítótárazásra jellemző műveletek enyhébb elbírálása független a forgatókönyv nevétől, és nem ad automatikus mentességet. A rendszer az útvonalak és kiterjesztések általános jellemzőit vizsgálja (`bin`, `obj`, `cache`, `tmp`, `node_modules`, `dist`, `build`, `target`, `packages`, `.dll`, `.pdb`, `.obj`, `.cache`, `.tmp`, `.log`). Csak kevés átnevezés és törlés esetén enyhítheti a blokkolási javaslatot (`block`) figyelmeztetésre (`warn`). Tömeges átnevezés, törlés vagy gyanús kiterjesztésváltás továbbra is blokkolási döntést válthat ki.
 
-## 4/c. File Activity ML validacio kemenyitese
+## 4/c. A fájlműveleteket elemző modell megbízhatóbb ellenőrzése
 
-A file-activity-window modell metrikait nem soronkenti random split alapjan ertekeljuk, ha van hasznalhato csoportosito adat. A training pipeline sorrendje:
+Ha rendelkezésre állnak megfelelő csoportosító adatok, a modell kiértékeléséhez a tanító- és a teszthalmazt csoportonként választjuk szét. A tanítás során az alábbi sorrendben választunk módszert.
 
-- `run_id` szerinti `GroupShuffleSplit`, ha elerheto
-- `scenario` szerinti csoportos split, ha nincs eleg `run_id`
-- soronkenti random split csak fallbackkent, leakage warninggal
+- Ha lehetséges, a `GroupShuffleSplit` eljárást használjuk `run_id` szerinti csoportosítással.
+- Ha nincs elég különböző `run_id`, a `scenario` mező alapján csoportosítunk.
+- A soronkénti véletlen felosztás csak végső lehetőség. Ilyenkor a rendszer figyelmeztet a tanító- és tesztadatok közötti adatszivárgás veszélyére.
 
-Ez azert fontos, mert ugyanazon SafeSimulator futas 5 masodperces ablakai nagyon hasonloak lehetnek. Ha ugyanaz a `run_id` egyszerre lenne train es test halmazban, a metrikak tul optimistak lennenek.
+Egyetlen SafeSimulator-futás öt másodperces időablakai nagyon hasonlóak lehetnek. Ha azonos `run_id` értékű adatok szerepelnének a tanító- és a teszthalmazban is, a mérőszámok túl kedvező képet adnának a modell teljesítményéről.
 
-Holdout validacio kulon gyujtott adatokkal:
+A független ellenőrzéshez külön gyűjts tesztadatokat (holdout).
 
 ```powershell
 .\scripts\run_file_activity_holdout_collection.ps1 -Repetitions 5
 ```
 
-Ez kulon holdout CSV-t ir:
+A szkript a tesztadatokat külön CSV-fájlba írja.
 
 ```text
 logs\holdout\file_activity_holdout.csv
 ```
 
-Ezutan ertekelheto a mar betanitott modell:
+Ezután értékeld ki a már betanított modellt.
 
 ```powershell
 .\scripts\evaluate_file_activity_holdout.ps1
 ```
 
-Ez `logs\file_activity_model_holdout_report.json` fajlt keszit, es ellenorzi a training/holdout run_id overlapet.
+A szkript elkészíti a `logs\file_activity_model_holdout_report.json` jelentést, és ellenőrzi, van-e közös `run_id` a tanítóadatok és a független tesztadatok között.
 
-### Teljes File Activity ML holdout workflow
+### A fájlműveleteket elemző modell tanításának és független ellenőrzésének teljes menete
 
-Training:
+Először gyűjts tanítóadatokat, és tanítsd be a modellt.
 
 ```powershell
 .\scripts\run_training_data_collection_extended.ps1 -Repetitions 10
 .\scripts\train_file_activity_model.ps1
 ```
 
-Holdout:
+Ezután gyűjts független tesztadatokat, és értékeld ki a modellt.
 
 ```powershell
 .\scripts\run_file_activity_holdout_collection.ps1 -Repetitions 5
 .\scripts\evaluate_file_activity_holdout.ps1
 ```
 
-Export:
+Végül exportáld az eredményeket.
 
 ```powershell
 .\scripts\export_dashboard.ps1 -InputDirectory .\logs -MeasurementName "DemoSafe ML holdout validation" -MeasurementType "ML holdout validation"
 .\scripts\export_thesis_package.ps1 -InputDirectory .\logs
 ```
 
-## 5. Mit bizonyit a ket profil?
+## 5. Mit igazol a két mérés?
 
 ### DemoSafe
 
 - `DryRun=true`
-- nincs valodi folyamatleallitas
-- a biztonsagos SafeSimulator szcenariok allow/warn/block eredmenyeit dokumentalja
-- a detektalasi, alert, response-planning, health es dashboard riportokat ellenorzi
-- a JSON/JSONL riportok ISO timestampet tartanak meg gepi feldolgozashoz, a HTML/Markdown exportok pedig helyi, olvashato `MM/dd/yyyy HH:mm:ss` datumformatumot hasznalnak
+- Nincs tényleges folyamatleállítás.
+- A mérés rögzíti a biztonságos SafeSimulator-forgatókönyvek eredményeit (`allow`, `warn`, `block`).
+- A mérés során ellenőrizhető az észlelési jelentés, a riasztások és a tervezett válaszműveletek összesítése, az állapotjelentés és az irányítópult.
+- A JSON- és JSONL-jelentések gépi feldolgozásra alkalmas ISO-időbélyegeket tartalmaznak. A HTML- és Markdown-jelentések az eseményeket helyi idő szerint mutatják.
 
 ### ControlledTerminationDemo
 
-- `DryRun=false` ebben a profilban nem hiba, hanem a kontrollalt SafeWorker demonstracio feltetele
-- csak a `RansomwareDefense.SafeWorker` tesztfolyamat allithato le
-- valodi ransomware nem fut
-- fajltitkosito vagy rombolo muvelet nem tortenik
-- sikeres meresnel `controlled_termination_successful=true`, `successful_test_terminations >= 1`, es `real_action_result=controlled_test_process_terminated`
+- A `DryRun=false` beállítás a SafeWorker ellenőrzött leállításának feltétele.
+- Kizárólag a `RansomwareDefense.SafeWorker` tesztfolyamat állítható le.
+- A bemutató nem futtat valódi zsarolóvírust.
+- A bemutató során nincs fájltitkosítás vagy adatvesztést okozó művelet.
+- Sikeres mérés esetén a jelentésben `controlled_termination_successful=true`, `successful_test_terminations >= 1` és `real_action_result=controlled_test_process_terminated` szerepel.
 
-## 6. Fontos biztonsagi hatarok
+## 6. Fontos biztonsági korlátok
 
-- A script nem allit at profilt automatikusan.
-- A script nem indit malware-t es nem vegez detektalasi logika modositasokat.
-- A ControlledTerminationDemo nem resze a normal DemoSafe tesztcsomagnak.
-- Altalanos folyamatleallitas tovabbra sincs engedelyezve.
-- A kontrollalt leallitas kizarolag a sajat SafeWorker tesztfolyamatra vonatkozik.
-# Controlled Real Encryption Workload
+- A szkript nem vált automatikusan profilt.
+- A szkript nem indít kártevőt, és nem módosítja az észlelési szabályokat.
+- A ControlledTerminationDemo külön fut a szokásos DemoSafe tesztcsomagtól.
+- Tetszőleges folyamatok leállítása továbbra is tiltott.
+- Az ellenőrzött leállítás kizárólag a projekt saját SafeWorker tesztfolyamatára vonatkozik.
+## 7. Ellenőrzött teszt valódi titkosítással
 
-For DemoSafe encryption-behavior validation, initialize the protected test directory before running the scenario:
+Ha a DemoSafe profilban a titkosítás közbeni viselkedést is vizsgálod, a forgatókönyv futtatása előtt készítsd elő a védett tesztmappát.
 
 ```powershell
 dotnet run --project .\simulator\RansomwareDefense.SafeSimulator -- init-test-directory
@@ -286,4 +285,4 @@ dotnet run --project .\simulator\RansomwareDefense.SafeSimulator -- controlled-r
 dotnet run --project .\simulator\RansomwareDefense.SafeSimulator -- controlled-real-encryption-restore
 ```
 
-The workload uses real AES encryption only on SafeSimulator test files in `C:\RansomwareDefenseTest`, requires the safety marker, and saves restore metadata under `logs\encryption_test`. It is not ransomware and is not usable for arbitrary user folders or full-drive operation.
+A teszt kizárólag a SafeSimulator által a `C:\RansomwareDefenseTest` mappában létrehozott tesztfájlokon végez valódi AES-titkosítást. A futtatáshoz szükség van a biztonsági jelölőfájlra. A helyreállítás metaadatai a `logs\encryption_test` mappába kerülnek. A teszt nem futtat zsarolóvírust, és nem használható tetszőleges felhasználói mappákon vagy teljes meghajtókon.

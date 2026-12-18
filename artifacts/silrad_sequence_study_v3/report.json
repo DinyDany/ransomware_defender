@@ -1,0 +1,188 @@
+{
+  "experiment": "silrad_sequence_generalization_v3",
+  "started_at": "2026-12-08T22:07:01.565290+00:00",
+  "plan": {
+    "experiment": "silrad_sequence_generalization_v3",
+    "source": "fasttext-all-nofamily.csv",
+    "split_seed": 20261209,
+    "selection_seed": 20261210,
+    "outer_seed": 20261211,
+    "partition_policy": "Five stratified sequence-cluster folds: fold 0 test, fold 1 calibration, folds 2-4 fitting",
+    "cluster_policy": "SHA256 of the complete supported event-code sequence, independent of GUID and label; contradictory labels are retained together",
+    "selection_policy": "Three-fold sequence-cluster CV on fitting data only; maximize group recall at zero empirical false positives, then average precision, then fewer features",
+    "nested_validation": "Three outer sequence-cluster folds within fitting data; outer development fold 0 of three is calibration, other folds are inner fitting",
+    "block_calibration_max_fpr": 0.0,
+    "warn_calibration_max_fpr": 0.1,
+    "confirmation_policy": "max",
+    "promotion_gate": "Selected candidate must improve TP without increasing FP on both pooled nested predictions and final comparison against the fixed v2 reference; final candidate test FP must be zero",
+    "limitations": [
+      "Previously inspected SILRAD data: an internal development comparison, not a new blind or external test",
+      "Sequence clustering prevents exact trace duplication across partitions, not original execution or family leakage",
+      "No family identifiers: unseen-ransomware-family generalization cannot be established",
+      "No malware execution or newly collected training data"
+    ],
+    "candidates": [
+      {
+        "name": "v2_reference",
+        "representation": "v2",
+        "estimator": "rf",
+        "max_depth": 10,
+        "min_samples_leaf": 3,
+        "max_features": "sqrt",
+        "weighting": "guid"
+      },
+      {
+        "name": "v2_cluster",
+        "representation": "v2",
+        "estimator": "rf",
+        "max_depth": 10,
+        "min_samples_leaf": 3,
+        "max_features": "sqrt",
+        "weighting": "cluster"
+      },
+      {
+        "name": "v2_regularized",
+        "representation": "v2",
+        "estimator": "rf",
+        "max_depth": 12,
+        "min_samples_leaf": 5,
+        "max_features": 0.5,
+        "weighting": "cluster"
+      },
+      {
+        "name": "v2_deep",
+        "representation": "v2",
+        "estimator": "rf",
+        "max_depth": null,
+        "min_samples_leaf": 2,
+        "max_features": 0.5,
+        "weighting": "cluster"
+      },
+      {
+        "name": "v2_extra",
+        "representation": "v2",
+        "estimator": "extra",
+        "max_depth": null,
+        "min_samples_leaf": 3,
+        "max_features": 0.5,
+        "weighting": "cluster"
+      },
+      {
+        "name": "v2_gradient",
+        "representation": "v2",
+        "estimator": "gradient",
+        "weighting": "cluster"
+      },
+      {
+        "name": "v3_rf",
+        "representation": "v3",
+        "estimator": "rf",
+        "max_depth": 10,
+        "min_samples_leaf": 3,
+        "max_features": "sqrt",
+        "weighting": "cluster"
+      },
+      {
+        "name": "v3_regularized",
+        "representation": "v3",
+        "estimator": "rf",
+        "max_depth": 12,
+        "min_samples_leaf": 5,
+        "max_features": 0.3,
+        "weighting": "cluster"
+      },
+      {
+        "name": "v3_deep",
+        "representation": "v3",
+        "estimator": "rf",
+        "max_depth": null,
+        "min_samples_leaf": 2,
+        "max_features": 0.3,
+        "weighting": "cluster"
+      },
+      {
+        "name": "v3_extra",
+        "representation": "v3",
+        "estimator": "extra",
+        "max_depth": null,
+        "min_samples_leaf": 3,
+        "max_features": 0.3,
+        "weighting": "cluster"
+      }
+    ]
+  },
+  "plan_sha256": "62b59ce2302abc22623591b99a5eab9038ec7444a1ee3ed1a771ddc942dd352c",
+  "source_sha256": "fc1cde7902ad62116f1ed8915ef9b762bc83abfbc6ac40f5bae5b001a08a6e6b",
+  "schema_hashes": {
+    "v2": "56c2e0c831f5641af8bd9633285a63431b4452d0b36c2eff000a3666f9418bf0",
+    "v3": "4e4543677f92a73084311aa534244b2e71d46b91fa8527652202616071beb4ee"
+  },
+  "data_audit": {
+    "input_rows": 196840,
+    "input_rows_by_class": {
+      "0": 176130,
+      "1": 20710
+    },
+    "overlap_removed_rows": 0,
+    "overlap_removed_groups": 0,
+    "invalid_removed_rows": 0,
+    "ambiguous_removed_groups": 126,
+    "ambiguous_removed_rows": 13224,
+    "unsupported_event_rows": 10808,
+    "short_removed_groups": 7415,
+    "short_removed_rows": 18784,
+    "retained_groups": 964,
+    "retained_rows": 154024,
+    "retained_groups_by_class": {
+      "0": 635,
+      "1": 329
+    }
+  },
+  "duplicate_audit": {
+    "unique_sequences": 599,
+    "groups_in_repeated_sequences": 498,
+    "mixed_label_sequences": 17
+  },
+  "partitions": {
+    "fitting": {
+      "groups": 578,
+      "groups_by_class": {
+        "0": 381,
+        "1": 197
+      },
+      "sequence_clusters": 364,
+      "events": 85310
+    },
+    "calibration": {
+      "groups": 196,
+      "groups_by_class": {
+        "0": 129,
+        "1": 67
+      },
+      "sequence_clusters": 121,
+      "events": 61584
+    },
+    "test": {
+      "groups": 190,
+      "groups_by_class": {
+        "0": 125,
+        "1": 65
+      },
+      "sequence_clusters": 114,
+      "events": 7130
+    }
+  },
+  "guid_overlap": 0,
+  "complete_sequence_overlap": 0,
+  "test_used_for_candidate_selection": false,
+  "calibration_used_for_candidate_selection": false,
+  "family_generalization_verified": false,
+  "previously_inspected_dataset": true,
+  "environment": {
+    "numpy": "2.4.4",
+    "pandas": "3.0.2",
+    "scikit-learn": "1.8.0",
+    "joblib": "1.5.3",
+    "threadpoolctl": "3.6.0"
+  }
+}

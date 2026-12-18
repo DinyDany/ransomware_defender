@@ -3,12 +3,17 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using RansomwareDefense.Agent.Detection;
+using RansomwareDefense.Agent.Features;
+using RansomwareDefense.Agent.Monitoring;
 
 namespace RansomwareDefense.Agent.Response;
 
 public sealed class ControlledProcessTerminator(
     IOptions<AgentOptions> options,
-    ILogger<ControlledProcessTerminator> logger)
+    ILogger<ControlledProcessTerminator> logger,
+    ControllerSession? session = null,
+    MonitoringRuntimeStatus? runtime = null)
 {
     private const string ControlledProfile = "ControlledTerminationDemo";
     private const string ControlledEncryptionProfile = "ControlledEncryptionDemo";
@@ -16,7 +21,6 @@ public sealed class ControlledProcessTerminator(
     private const string SafeWorkerProcessName = "RansomwareDefense.SafeWorker";
     private const string SafeSimulatorProcessName = "RansomwareDefense.SafeSimulator";
     private const string AggregateDecisionSource = "SILRAD_PROCESS_WINDOW_AGGREGATION";
-    private const string ControlledTargetDirectory = @"C:\RansomwareDefenseTest";
     private const string SafetyMarkerFileName = ".ransomware_defense_test_marker";
     private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web);
     private readonly AgentOptions _options = options.Value;
@@ -33,6 +37,13 @@ public sealed class ControlledProcessTerminator(
         IReadOnlyDictionary<string, object?>? features)
     {
         var target = ResolveTarget(source, processId, image);
+        if (target.ProcessId == Environment.ProcessId)
+            return TerminationEvaluation.Denied(target.ProcessId, target.ProcessName, target.ProcessPath,
+                "The agent cannot terminate its own process.");
+        if (string.Equals(source, SilradProcessEventDetector.Source, StringComparison.Ordinal)
+            && target.ProcessId != processId)
+            return TerminationEvaluation.Denied(processId, target.ProcessName, target.ProcessPath,
+                "Process event decision must refer to the same process as the termination target.");
 
         if (!IsControlledTerminationProfile())
         {
@@ -157,6 +168,7 @@ public sealed class ControlledProcessTerminator(
             target.ProcessPath,
             IsControlledEncryptionProfile()
                 ? "Controlled encryption SafeWorker termination is allowed."
+                : IsIsolatedLabEnforcedProfile() ? "Isolated lab process termination is allowed."
                 : "Controlled SafeWorker test termination is allowed.");
     }
 
@@ -221,15 +233,39 @@ public sealed class ControlledProcessTerminator(
                 return Task.FromResult(TerminationAttemptResult.NotAttempted(denied));
             }
 
+            if (string.Equals(source, SilradProcessEventDetector.Source, StringComparison.Ordinal))
+            {
+                if (session is not null)
+                {
+                    using var agent = Process.GetCurrentProcess();
+                    if (!session.Enforce || runtime is not { SysmonListening: true, HasFailures: false }
+                        || process.SessionId == 0 || process.SessionId != agent.SessionId)
+                        return Task.FromResult(TerminationAttemptResult.NotAttempted(TerminationEvaluation.Denied(
+                            processId, process.ProcessName, image, "Session or monitoring state does not permit a response.")));
+                }
+                var startValue = FeatureValue(features, "process_start_utc");
+                var observedStart = startValue is DateTimeOffset offset ? offset
+                    : DateTimeOffset.TryParse(Convert.ToString(startValue, System.Globalization.CultureInfo.InvariantCulture),
+                        System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed)
+                        ? parsed : (DateTimeOffset?)null;
+                if (!MatchesProcessEventIdentity(processId, process.Id, image, process.MainModule?.FileName,
+                    observedStart, new DateTimeOffset(process.StartTime.ToUniversalTime())))
+                    return Task.FromResult(TerminationAttemptResult.NotAttempted(TerminationEvaluation.Denied(
+                        processId, process.ProcessName, image, "Running process identity differs or its Sysmon process start event is missing.")));
+            }
+
+            var processName = process.ProcessName;
+            cancellationToken.ThrowIfCancellationRequested();
             process.Kill(entireProcessTree: false);
-            process.WaitForExit(5000);
+            var exitConfirmed = process.WaitForExit(5000);
             logger.LogWarning(
-                "Controlled SafeWorker test process terminated: {ProcessId} ({ProcessName})",
+                "Controlled lab process termination requested: {ProcessId} ({ProcessName}), exit confirmed: {Confirmed}",
                 process.Id,
-                process.ProcessName);
+                processName,
+                exitConfirmed);
             return Task.FromResult(TerminationAttemptResult.Attempted(
                 evaluation,
-                process.HasExited
+                exitConfirmed
                     ? "controlled_test_process_terminated"
                     : "controlled_test_process_termination_requested"));
         }
@@ -419,6 +455,10 @@ public sealed class ControlledProcessTerminator(
             return "Controlled encryption worker state did not include a target directory.";
         }
 
+        var targetFailure = ValidateControlledTargetDirectoryAndMarker();
+        if (targetFailure is not null)
+            return targetFailure;
+
         string stateTargetDirectory;
         try
         {
@@ -431,36 +471,37 @@ public sealed class ControlledProcessTerminator(
 
         if (!string.Equals(
                 TrimTrailingSeparator(stateTargetDirectory),
-                TrimTrailingSeparator(Path.GetFullPath(ControlledTargetDirectory)),
+                TrimTrailingSeparator(Path.GetFullPath(_options.TargetDirectory)),
                 StringComparison.OrdinalIgnoreCase))
         {
             return "Controlled encryption worker target directory is not the configured test directory.";
         }
 
-        return ValidateControlledTargetDirectoryAndMarker();
+        return null;
     }
 
     private string? ValidateControlledTargetDirectoryAndMarker()
     {
-        string configuredTargetDirectory;
+        string markerPath;
         try
         {
-            configuredTargetDirectory = Path.GetFullPath(_options.TargetDirectory);
+            var configuredTargetDirectory = Path.GetFullPath(_options.TargetDirectory);
+            var allowedDirectory = RansomwareDefense.Measurements.MeasurementTestDirectory.GetPath();
+            if (!string.Equals(
+                    TrimTrailingSeparator(configuredTargetDirectory),
+                    TrimTrailingSeparator(Path.GetFullPath(allowedDirectory)),
+                    StringComparison.OrdinalIgnoreCase))
+                return "Configured target directory is not the controlled test directory.";
+
+            markerPath = Path.Combine(allowedDirectory, SafetyMarkerFileName);
+            RansomwareDefense.Measurements.MeasurementTestDirectory.RejectReparsePoints(markerPath);
         }
-        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or IOException
+            or UnauthorizedAccessException or InvalidOperationException)
         {
             return "Configured target directory is invalid.";
         }
 
-        if (!string.Equals(
-                TrimTrailingSeparator(configuredTargetDirectory),
-                TrimTrailingSeparator(Path.GetFullPath(ControlledTargetDirectory)),
-                StringComparison.OrdinalIgnoreCase))
-        {
-            return "Configured target directory is not the controlled test directory.";
-        }
-
-        var markerPath = Path.Combine(ControlledTargetDirectory, SafetyMarkerFileName);
         return File.Exists(markerPath)
             ? null
             : "Controlled encryption safety marker is missing.";
@@ -480,7 +521,8 @@ public sealed class ControlledProcessTerminator(
 
     private bool IsIsolatedLabEnforcedProfile()
     {
-        return string.Equals(_options.Profile, IsolatedLabEnforcedProfile, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(_options.Profile, IsolatedLabEnforcedProfile, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(_options.Profile, "SilradProcessEventsEnforced", StringComparison.OrdinalIgnoreCase);
     }
 
     private string? ValidateIsolatedLabTermination(
@@ -488,7 +530,8 @@ public sealed class ControlledProcessTerminator(
         TargetProcess target,
         IReadOnlyDictionary<string, object?>? features)
     {
-        if (!IsAggregateDecisionSource(source))
+        var processEventDecision = string.Equals(source, SilradProcessEventDetector.Source, StringComparison.Ordinal);
+        if (!IsAggregateDecisionSource(source) && !processEventDecision)
         {
             return "IsolatedLabEnforced only permits SILRAD process/window aggregate block response actions.";
         }
@@ -504,7 +547,7 @@ public sealed class ControlledProcessTerminator(
             return "Response engine is disabled.";
         }
 
-        if (!_options.SilradModel.Aggregation.EnforcementEnabled)
+        if (!processEventDecision && !_options.SilradModel.Aggregation.EnforcementEnabled)
         {
             return "SILRAD process/window aggregate enforcement is disabled.";
         }
@@ -517,6 +560,22 @@ public sealed class ControlledProcessTerminator(
         if (IsDeniedSystemPath(target.ProcessPath))
         {
             return "Process image is under a protected Windows system directory.";
+        }
+
+        if (processEventDecision)
+        {
+            if (!_options.Model.IsProcessEventModel || _options.SilradModel.DecisionMode != "MlEnforced")
+                return "Process event enforcement requires the matching representation and MlEnforced mode.";
+            if (Convert.ToString(FeatureValue(features, "schema_hash")) != ProcessEventSchema.For(_options.Model).Hash)
+                return "Process event feature schema mismatch.";
+            var probability = FeatureDouble(features, "ransomware_probability");
+            var threshold = FeatureDouble(features, "block_threshold");
+            if (!double.IsFinite(probability) || !double.IsFinite(threshold) || threshold <= 0 || threshold > 1
+                || probability < threshold || probability > 1)
+                return "Process event model block threshold was not reached.";
+            if (FeatureDouble(features, "event_count") < ProcessEventSchema.For(_options.Model).MinEvents)
+                return "Not enough process events for an ML response.";
+            return null;
         }
 
         var fileEventCount = FeatureInt(features, "file_create_count")
@@ -556,6 +615,15 @@ public sealed class ControlledProcessTerminator(
         return _options.Response.AllowedTestProcessNames
             .Concat(_options.SilradModel.Aggregation.AllowedProcessNames)
             .Any(allowed => string.Equals(allowed, processName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static bool MatchesProcessEventIdentity(int? observedId, int runningId, string? observedPath,
+        string? runningPath, DateTimeOffset? observedStart, DateTimeOffset runningStart)
+    {
+        if (observedId != runningId || observedStart is null || string.IsNullOrWhiteSpace(observedPath)
+            || string.IsNullOrWhiteSpace(runningPath) || (observedStart.Value - runningStart).Duration() > TimeSpan.FromSeconds(1))
+            return false;
+        return string.Equals(Path.GetFullPath(observedPath), Path.GetFullPath(runningPath), StringComparison.OrdinalIgnoreCase);
     }
 
     private bool IsNeverKillProcessName(string? processName)

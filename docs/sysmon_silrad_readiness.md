@@ -1,66 +1,66 @@
-# Sysmon SILRAD readiness
+# A Sysmon beállításainak ellenőrzése a SILRAD használatához
 
-The primary runtime detection path uses the SILRAD Sysmon ML model. The model was trained on multiple Sysmon event types, so runtime scoring is only meaningful if the local Sysmon configuration emits more than process creation events.
+Az élő észlelés elsődlegesen a SILRAD-adatkészlet Sysmon-eseményein tanított gépi tanulási modellre épül. A tanítás többféle eseményt használt, ezért az élő pontozás akkor ad érdemi eredményt, ha a helyi Sysmon a folyamatok indításán kívül más eseményeket is naplóz.
 
-## Why Event ID 1 is not enough
+## Miért kevés önmagában az 1-es eseményazonosító?
 
-Offline SILRAD verification can pass while runtime detection stays weak if the agent only receives Event ID 1. Controlled encryption is mostly visible through file and registry activity, but the model cannot score those signals when Sysmon does not log them.
+A SILRAD offline ellenőrzése sikerülhet akkor is, ha az agent csak 1-es azonosítójú eseményeket kap, és emiatt az élő észlelés gyengén működik. Az ellenőrzött titkosítás főként fájlműveleteken és a rendszerleíró adatbázis változásain keresztül figyelhető meg. A modell ezeket csak akkor tudja figyelembe venni, ha a Sysmon naplózza őket.
 
-Event ID 11 `File Create` and Event ID 23 `File Delete` are especially important for the controlled encryption measurement because they provide `TargetFilename`, which the runtime mapper normalizes into the SILRAD `TargetObject` feature. Without file events, the runtime feature vector mostly describes process creation and stays far away from the richer SILRAD ransomware rows.
+Az ellenőrzött titkosítás mérésekor különösen fontos a 11-es (fájllétrehozás, `File Create`) és a 23-as (fájltörlés, `File Delete`) esemény. Mindkettő tartalmazza a `TargetFilename` mezőt, amelyet az agent a SILRAD `TargetObject` jellemzőjének megfelelő formára alakít. Fájlesemények nélkül az élő adatokból képzett jellemzővektor főként a folyamatindítást írja le, így jelentősen eltér a SILRAD zsarolóvírus-mintáinak részletesebb adatsoraitól.
 
-## Important event codes
+## Fontos eseményazonosítók
 
-- `1` Process Create
-- `7` Image Loaded
-- `10` Process Access
-- `11` File Create
-- `12` Registry Object Create/Delete
-- `13` Registry Value Set
-- `22` DNS Query
-- `23` File Delete
+- `1` – Folyamat létrehozása
+- `7` – Futtatható modul betöltése
+- `10` – Hozzáférés egy folyamathoz
+- `11` – Fájl létrehozása
+- `12` – Objektum létrehozása vagy törlése a rendszerleíró adatbázisban
+- `13` – Érték beállítása a rendszerleíró adatbázisban
+- `22` – DNS-lekérdezés
+- `23` – Fájl törlése
 
-The runtime scorer is configured to evaluate SILRAD-relevant event codes: `1, 7, 10, 11, 12, 13, 17, 22, 23, 25`.
+Az élő pontozás a SILRAD szempontjából fontos eseményeket értékeli ki. A beállított azonosítók a következők – `1, 7, 10, 11, 12, 13, 17, 22, 23, 25`.
 
-## Readiness check
+## Az események elérhetőségének ellenőrzése
 
-Run:
+Futtasd az ellenőrző szkriptet.
 
 ```powershell
 .\scripts\check_sysmon_silrad_readiness.ps1 -LastMinutes 60 -MaxEvents 5000 -OpenReport
 ```
 
-Outputs:
+A szkript két fájlba menti az eredményt.
 
 - `logs\sysmon_readiness\sysmon_silrad_readiness_report.json`
 - `logs\sysmon_readiness\sysmon_silrad_readiness_summary.md`
 
-The script is read-only. It does not download Sysmon configuration and does not modify system-level Sysmon settings.
+A szkript csak olvassa a Sysmon adatait. Nem tölt le konfigurációt, és nem módosítja a Sysmon rendszerszintű beállításait.
 
-## Export current Sysmon configuration
+## Az aktuális Sysmon-beállítások exportálása
 
-Run:
+Futtasd az exportáló szkriptet.
 
 ```powershell
 .\scripts\export_sysmon_current_config.ps1
 ```
 
-Outputs:
+Sikeres XML-export esetén a következő fájlok készülnek.
 
 - `logs\sysmon_readiness\current_sysmon_config.xml`
 - `logs\sysmon_readiness\current_sysmon_config_summary.json`
 - `logs\sysmon_readiness\current_sysmon_config_summary.md`
 
-If export fails, run from an Administrator PowerShell and verify that `Sysmon.exe` or `Sysmon64.exe` is available through the Sysmon service path or `PATH`.
+Ha az exportálás sikertelen, indítsd újra a szkriptet rendszergazdai PowerShellből. Ellenőrizd, hogy a `Sysmon.exe` vagy a `Sysmon64.exe` elérhető-e a Sysmon szolgáltatás elérési útján vagy a `PATH` környezeti változóban megadott mappák valamelyikében.
 
-### No rules installed baseline
+### Kiindulási állapot telepített szabályok nélkül
 
-Sysmon can be installed without an active XML ruleset. In that case:
+A Sysmon aktív XML-szabálykészlet nélkül is telepíthető. Ilyenkor a következő üzenet jelenhet meg.
 
 ```text
 No rules installed
 ```
 
-This means there is no restorable XML configuration to export. The export script records this as:
+Ebben az állapotban nincs exportálható, visszaállításra alkalmas XML-konfiguráció. Az exportáló szkript ezt a következő mezőkben jelzi.
 
 - `export_successful: false`
 - `xml_backup_available: false`
@@ -68,91 +68,91 @@ This means there is no restorable XML configuration to export. The export script
 - `backup_usable_for_restore: false`
 - `raw_output_available: true`
 
-The raw baseline is saved here:
+A szkript ide menti a kiindulási állapot nyers kimenetét.
 
 ```text
 logs\sysmon_readiness\current_sysmon_config_raw.txt
 ```
 
-A no-rules baseline commonly explains why readiness shows only Event ID `1` and `5`: Sysmon is present, but file, registry, process access, image load, and DNS rules are not configured broadly enough for SILRAD runtime validation.
+A szabályok hiánya gyakran megmagyarázza, miért csak `1` és `5` azonosítójú események szerepelnek a jelentésben. A Sysmon telepítve van, de a SILRAD élő ellenőrzéséhez hiányos a fájlműveletek, a rendszerleíró adatbázis műveletei, a folyamatokhoz való hozzáférés, a modulbetöltések és a DNS-lekérdezések naplózása.
 
-Some Sysmon versions print current rules in a human-readable format instead of returning restorable XML through `Sysmon64.exe -c`. In that case the export script records `export_status: human_readable_config_only` and saves the raw output. Treat that raw file as evidence, not as a restore XML.
+A Sysmon egyes verzióiban a `Sysmon64.exe -c` parancs csak olvasható szövegként írja ki az aktuális szabályokat. Ilyenkor az exportáló szkript az `export_status: human_readable_config_only` állapotot rögzíti, és elmenti a nyers kimenetet. Ez a fájl a beállítások dokumentálására szolgál. XML-alapú visszaállításra nem alkalmas.
 
-## SILRAD test configuration
+## A SILRAD tesztkonfigurációja
 
-The repository includes a focused test configuration:
+A projekt a következő tesztkonfigurációt tartalmazza.
 
 ```powershell
 config\sysmon\sysmon_silrad_test_config.xml
 ```
 
-It is designed for the RansomwareDefense measurement folder, especially:
+A beállításokat a RansomwareDefense méréseihez, különösen az alábbi mappához alakítottuk ki.
 
 ```text
 C:\RansomwareDefenseTest
 ```
 
-It is not a production hardening configuration and not a complete enterprise Sysmon policy. It is a thesis/demo measurement helper for SILRAD runtime event coverage.
+A konfiguráció a SILRAD által használt eseménytípusok megfigyelését segíti szakdolgozati és bemutató méréseknél. Éles rendszerek védelméhez vagy teljes vállalati Sysmon-szabályzatként önmagában nem elegendő.
 
-Validate it without applying:
+A konfigurációt az alábbi paranccsal ellenőrizheted a beállítások módosítása nélkül.
 
 ```powershell
 .\scripts\apply_sysmon_silrad_test_config.ps1 -ValidateOnly
 ```
 
-Dry-run behavior without `-Apply`:
+A `-Apply` kapcsoló elhagyásával próbafuttatást végezhetsz.
 
 ```powershell
 .\scripts\apply_sysmon_silrad_test_config.ps1
 ```
 
-Explicit apply from Administrator PowerShell:
+A beállítások tényleges alkalmazásához rendszergazdai PowerShellben futtasd a következő parancsot.
 
 ```powershell
 .\scripts\apply_sysmon_silrad_test_config.ps1 -Apply
 ```
 
-If Sysmon currently has `No rules installed`, there is no XML restore backup. The script stops by default. To intentionally apply the SILRAD test configuration from this clean baseline, use:
+Ha a Sysmon a `No rules installed` üzenetet adja, nincs visszaállításra alkalmas XML-mentés. A szkript ekkor alapértelmezés szerint leáll. Csak akkor használd az alábbi parancsot, ha ebből a szabályok nélküli állapotból szándékosan szeretnéd alkalmazni a SILRAD tesztkonfigurációját.
 
 ```powershell
 .\scripts\apply_sysmon_silrad_test_config.ps1 -Apply -AllowApplyWhenNoRulesInstalled
 ```
 
-After applying, run:
+Az alkalmazás után ellenőrizd újra az eseményeket.
 
 ```powershell
 .\scripts\check_sysmon_silrad_readiness.ps1 -LastMinutes 10 -OpenReport
 ```
 
-Only label a measurement as "after config" when `apply_sysmon_silrad_test_config.ps1` completed successfully. If the apply step failed or stopped at the no-rules safety prompt, the next measurement is still a pre-config/baseline measurement and should not be interpreted as SILRAD event coverage after configuration.
+A mérés csak akkor kaphatja a beállítások módosítása utáni állapotot jelölő „after config” címkét, ha az `apply_sysmon_silrad_test_config.ps1` sikeresen alkalmazta a beállításokat. Ha a művelet hibával zárult, vagy a szkript a hiányzó szabályokra vonatkozó biztonsági kérdésnél megállt, a következő mérés még a kiindulási állapotot mutatja. Ebből nem lehet megítélni, hogy az új beállítások mellett mely SILRAD-események érhetők el.
 
-The apply script backs up the current configuration by default into:
+A szkript alapértelmezés szerint az alábbi mappába menti az aktuális konfiguráció biztonsági másolatát.
 
 ```text
 logs\sysmon_readiness\backups\<timestamp>\
 ```
 
-## Restoring from backup
+## Visszaállítás biztonsági másolatból
 
-The apply script intentionally does not auto-restore. To restore manually, use the backed-up XML from an Administrator PowerShell with your local Sysmon executable, for example:
+A szkript nem állítja vissza automatikusan a korábbi beállításokat. A kézi visszaállításhoz rendszergazdai PowerShellben add meg a helyi Sysmon futtatható fájlját és a mentett XML-fájl útvonalát az alábbi példa szerint.
 
 ```powershell
 Sysmon64.exe -c .\logs\sysmon_readiness\backups\<timestamp>\current_sysmon_config.xml
 ```
 
-If your system uses `Sysmon.exe` instead of `Sysmon64.exe`, use that executable. Do not guess paths; inspect the Sysmon service path if needed.
+Ha a gépeden a `Sysmon.exe` fut, a példában szereplő `Sysmon64.exe` helyén azt használd. Ha bizonytalan vagy, ellenőrizd a Sysmon szolgáltatás elérési útját.
 
-## Interpreting results
+## Az eredmények értelmezése
 
-- `ready`: Event ID 1 is present and file/registry coverage is present, or several SILRAD-relevant event types are present.
-- `partial`: Event ID 1 is present, but file or registry event coverage is missing.
-- `insufficient`: the Sysmon log is unavailable, empty, or does not contain enough SILRAD-relevant events.
+- `ready` – Van 1-es azonosítójú esemény, és két feltétel közül legalább az egyik teljesül. Vagy a fájlműveletek (11 vagy 23) és a rendszerleíró adatbázis műveletei (12 vagy 13) is megjelennek a mintában, vagy legalább négy különböző, a SILRAD pontozásához beállított eseményazonosító fordul elő.
+- `partial` – Van 1-es azonosítójú esemény, de a többi eseménytípus egyik `ready` feltétel teljesítéséhez sem elegendő.
+- `insufficient` – A Sysmon naplója nem érhető el, a vizsgált minta üres, vagy nincs benne 1-es azonosítójú esemény.
 
-If only Event ID 1 appears, SILRAD runtime detection is limited because the model is not receiving the file/registry event types used in the SILRAD ransomware samples.
+Ha csak 1-es azonosítójú események jelennek meg, a SILRAD élő észlelése korlátozott. A modell ilyenkor nem kapja meg a SILRAD zsarolóvírus-mintáiban szereplő fájlműveletek és a rendszerleíró adatbázis eseményeit.
 
-## Measurement integration
+## Az ellenőrzés beépítése a mérésbe
 
-The measurement runner can archive the readiness report:
+A mérést futtató szkript az ellenőrzés jelentését is archiválhatja.
 
 ```powershell
 .\scripts\run_measurement.ps1 `
@@ -167,7 +167,7 @@ The measurement runner can archive the readiness report:
   -OpenDashboard $true
 ```
 
-When enabled, the run archive includes:
+Ha bekapcsolod az ellenőrzést, a mérés archívumába az alábbi két fájl is bekerül.
 
 - `sysmon_silrad_readiness_report.json`
 - `sysmon_silrad_readiness_summary.md`

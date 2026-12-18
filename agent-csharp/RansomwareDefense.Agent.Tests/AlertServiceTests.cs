@@ -75,6 +75,13 @@ public sealed class AlertServiceTests : IDisposable
 
     private sealed class NullResponseEngine : IResponseEngine
     {
+        public Task<ResponseActionRecord?> HandleAggregateBlockAsync(
+            AggregateBlockDecision decision,
+            CancellationToken cancellationToken)
+        {
+            return Task.FromResult<ResponseActionRecord?>(null);
+        }
+
         public Task HandleAsync(
             RansomwareDefense.Agent.Alerts.AlertRecord alert,
             CancellationToken cancellationToken)

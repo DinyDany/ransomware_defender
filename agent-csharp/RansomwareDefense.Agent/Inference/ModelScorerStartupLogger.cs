@@ -121,7 +121,8 @@ public sealed class ModelScorerStartupLogger(
             var uri = new UriBuilder(endpoint)
             {
                 Path = "/model-info",
-                Query = string.Empty
+                Query = _options.Model.IsProcessEventModel
+                    ? $"representation={_options.Model.InputRepresentation}" : string.Empty
             }.Uri;
             return await HttpClient.GetFromJsonAsync<ModelInfoResponse>(uri, cancellationToken);
         }

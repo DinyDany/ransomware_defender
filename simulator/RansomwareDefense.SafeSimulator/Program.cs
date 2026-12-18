@@ -1,4 +1,5 @@
 using RansomwareDefense.SafeSimulator;
+using RansomwareDefense.Measurements;
 
 var scenario = args.Length > 0 ? args[0] : string.Empty;
 if (string.IsNullOrWhiteSpace(scenario))
@@ -12,7 +13,10 @@ try
 {
     var delayMs = GetIntArgument(args, "--delay-ms", 50);
     var fileCount = GetIntArgument(args, "--file-count", 100);
+    var targetDirectory = MeasurementTestDirectory.GetPath();
     var runner = new SafeSimulatorRunner(
+        targetDirectory: targetDirectory,
+        scenarioEventsLogPath: @"logs\simulator_events.jsonl",
         controlledEncryptionFileCount: fileCount,
         advancedSimulationFileCount: fileCount,
         controlledEncryptionWorkerDelay: TimeSpan.FromMilliseconds(Math.Clamp(delayMs, 0, 5000)),
@@ -20,7 +24,7 @@ try
     if (string.Equals(scenario, "init-test-directory", StringComparison.OrdinalIgnoreCase))
     {
         var markerPath = await runner.InitializeTestDirectoryAsync();
-        Console.WriteLine($"Initialized test directory: {SafeSimulatorRunner.DefaultTargetDirectory}");
+        Console.WriteLine($"Initialized test directory: {targetDirectory}");
         Console.WriteLine($"Safety marker: {markerPath}");
         return 0;
     }
@@ -47,7 +51,7 @@ try
     Console.WriteLine($"Summary written: {summary.SummaryPath}");
     return 0;
 }
-catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or IOException)
+catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
 {
     Console.Error.WriteLine(exception.Message);
     return 2;

@@ -7,12 +7,16 @@ using Microsoft.Extensions.Options;
 using RansomwareDefense.Agent.Alerts;
 using RansomwareDefense.Agent.Attribution;
 using RansomwareDefense.Agent.Response;
+using RansomwareDefense.Agent.Logging;
+using RansomwareDefense.Agent.Monitoring;
 
 namespace RansomwareDefense.Agent.Reporting;
 
 public sealed class DetectionReportService(
     IOptions<AgentOptions> options,
-    ILogger<DetectionReportService> logger) : BackgroundService
+    ILogger<DetectionReportService> logger,
+    JsonEventLogger? eventLogger = null,
+    MonitoringRuntimeStatus? runtimeStatus = null) : BackgroundService
 {
     private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web)
     {
@@ -20,6 +24,7 @@ public sealed class DetectionReportService(
     };
 
     private readonly AgentOptions _options = options.Value;
+    private readonly SemaphoreSlim _reportGate = new(1, 1);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -57,8 +62,10 @@ public sealed class DetectionReportService(
 
     public async Task WriteReportAsync(CancellationToken cancellationToken = default)
     {
+        await _reportGate.WaitAsync(cancellationToken);
         try
         {
+            if (eventLogger is not null) await eventLogger.FlushAsync(cancellationToken);
             var report = await BuildReportAsync(cancellationToken);
             var testReport = await BuildTestEvaluationReportAsync(cancellationToken);
             var alertReport = await BuildAlertReportAsync(cancellationToken);
@@ -87,8 +94,10 @@ public sealed class DetectionReportService(
         }
         catch (Exception exception)
         {
+            runtimeStatus?.Fail("Measurement report generation failed: " + exception.Message);
             logger.LogWarning(exception, "Failed to write detection report.");
         }
+        finally { _reportGate.Release(); }
     }
 
     public async Task<AlertReport> BuildAlertReportAsync(CancellationToken cancellationToken = default)
@@ -114,7 +123,7 @@ public sealed class DetectionReportService(
             ? FilterDecisionsToMeasurement(await ReadDecisionsAsync(logPath, cancellationToken), metadata)
             : [];
         var scenarioRuns = File.Exists(logPath)
-            ? FilterScenarioRunsToMeasurement(await ReadScenarioRunsAsync(logPath, cancellationToken), metadata)
+            ? await ReadScopedRunsAsync(logPath, metadata, cancellationToken)
             : [];
         return FileActivityModelComparisonReport.FromDecisions(ApplyScenarioMetadata(decisions, scenarioRuns));
     }
@@ -155,7 +164,7 @@ public sealed class DetectionReportService(
 
         var metadata = await ReadMeasurementMetadataAsync(cancellationToken);
         var decisions = FilterDecisionsToMeasurement(await ReadDecisionsAsync(logPath, cancellationToken), metadata);
-        var scenarioRuns = FilterScenarioRunsToMeasurement(await ReadScenarioRunsAsync(logPath, cancellationToken), metadata);
+        var scenarioRuns = await ReadScopedRunsAsync(logPath, metadata, cancellationToken);
         var responseActions = await ReadResponseActionsAsync(metadata, cancellationToken);
         return TestEvaluationReport.FromRuns(scenarioRuns, decisions, responseActions, metadata);
     }
@@ -219,7 +228,10 @@ public sealed class DetectionReportService(
             }
         }
 
-        return decisions;
+        // A prediction and its response are two records of one ML evaluation.
+        // Prefer complete prediction records when they exist for that source.
+        var predictionSources = decisions.Where(row => row.IsSilradPredictionEvent && !string.IsNullOrWhiteSpace(row.Source)).Select(row => row.Source).ToHashSet();
+        return decisions.Where(row => row.IsSilradPredictionEvent || !predictionSources.Contains(row.Source)).ToList();
     }
 
     private static async Task<List<SysmonEventEntry>> ReadSysmonEventsAsync(
@@ -312,6 +324,7 @@ public sealed class DetectionReportService(
         }
 
         var actions = new List<ResponseActionRecord>();
+        List<ScenarioRunEntry>? legacyRuns = null;
         await using var stream = new FileStream(
             logPath,
             FileMode.Open,
@@ -330,15 +343,24 @@ public sealed class DetectionReportService(
 
             try
             {
-                if (!JsonLineBelongsToMeasurement(line, metadata, payloadPropertyName: null))
-                {
-                    continue;
-                }
-
                 var action = JsonSerializer.Deserialize<ResponseActionRecord>(line, SerializerOptions);
-                if (action is not null)
+                if (action is null) continue;
+                if (JsonLineBelongsToMeasurement(line, metadata, payloadPropertyName: null))
                 {
                     actions.Add(action);
+                }
+                else if (action.MeasurementId is { } oldId && metadata.ScenarioRunIds?.Contains(oldId) == true
+                    && action.RealActionResult == "controlled_test_process_terminated"
+                    && action.AttemptedRealAction && !action.DryRun && action.TerminationAllowed
+                    && File.Exists(_options.JsonLogPath))
+                {
+                    // Legacy simulator releases overwrote the parent ID during this one scenario.
+                    legacyRuns ??= FilterScenarioRunsToMeasurement(
+                        await ReadScenarioRunsAsync(Path.GetFullPath(_options.JsonLogPath), cancellationToken), metadata);
+                    if (legacyRuns.Any(run => run.RunId == oldId && run.MeasurementId == metadata.MeasurementId
+                        && run.Scenario == "controlled-termination-demo" && run.WorkerWasTerminated == true
+                        && run.Matches(action)))
+                        actions.Add(action with { MeasurementId = metadata.MeasurementId });
                 }
             }
             catch (JsonException)
@@ -350,6 +372,36 @@ public sealed class DetectionReportService(
         return actions;
     }
 
+    private static async Task<List<ScenarioRunEntry>> ReadScopedRunsAsync(
+        string logPath, MeasurementMetadata metadata, CancellationToken cancellationToken)
+    {
+        var runs = FilterScenarioRunsToMeasurement(await ReadScenarioRunsAsync(logPath, cancellationToken), metadata);
+        if (runs.Count == 0) return runs;
+        var starts = FilterSysmonEventsToMeasurement(await ReadSysmonEventsAsync(logPath, cancellationToken), metadata)
+            .Where(item => item.EventCode == 1 && item.ProcessId > 0 && item.Timestamp.HasValue)
+            .ToList();
+        return runs.Select(run =>
+        {
+            // Process creation precedes the simulator's scenario marker. Old archives have no simulator PID.
+            var nearby = starts.Where(item => item.Timestamp >= run.StartedAt.AddSeconds(-3)
+                && item.Timestamp <= run.FinishedAt.AddSeconds(3)).ToList();
+            var simulator = nearby.Where(item => ScenarioRunEntry.IsImage(item.Image, "RansomwareDefense.SafeSimulator")
+                && (run.SimulatorProcessId.HasValue ? item.ProcessId == run.SimulatorProcessId
+                    : item.CommandLine?.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                        .Any(arg => arg.Trim('"') == run.Scenario) == true)).ToList();
+            var worker = nearby.Where(item => (run.WorkerProcessId.HasValue ? item.ProcessId == run.WorkerProcessId
+                    : item.CommandLine?.Contains(run.RunId, StringComparison.Ordinal) == true)
+                && ScenarioRunEntry.IsImage(item.Image, "RansomwareDefense.SafeWorker")).ToList();
+            return run with
+            {
+                SimulatorProcessId = run.SimulatorProcessId ?? (simulator.Count == 1 ? simulator[0].ProcessId : null),
+                SimulatorGuid = simulator.Count == 1 ? simulator[0].ProcessGuid : null,
+                WorkerProcessId = run.WorkerProcessId ?? (worker.Count == 1 ? worker[0].ProcessId : null),
+                WorkerGuid = worker.Count == 1 ? worker[0].ProcessGuid : null
+            };
+        }).ToList();
+    }
+
     private static async Task<List<ScenarioRunEntry>> ReadScenarioRunsAsync(
         string logPath,
         CancellationToken cancellationToken)
@@ -357,6 +409,9 @@ public sealed class DetectionReportService(
         var starts = new Dictionary<string, ScenarioStartEntry>(StringComparer.OrdinalIgnoreCase);
         var ends = new List<ScenarioEndEntry>();
         var logDirectory = Path.GetDirectoryName(Path.GetFullPath(logPath));
+
+        var scenarioLog = Path.Combine(logDirectory!, "simulator_events.jsonl");
+        if (File.Exists(scenarioLog)) logPath = scenarioLog;
 
         await using var stream = new FileStream(
             logPath,
@@ -387,11 +442,15 @@ public sealed class DetectionReportService(
         }
 
         return ends
-            .Where(end => starts.ContainsKey(end.RunId))
+            .Where(end => starts.TryGetValue(end.RunId, out var start)
+                && start.Scenario == end.Scenario && start.StartedAt <= end.FinishedAt)
             .Select(end =>
             {
                 var start = starts[end.RunId];
-                var summary = ReadScenarioSummary(end.SummaryPath, logDirectory);
+                var summary = ReadScenarioSummary(end.SummaryPath, logDirectory, start.RunId);
+                var ids = new[] { start.MeasurementId, end.MeasurementId, summary.MeasurementId }
+                    .Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                if (ids.Length > 1) return null;
                 return new ScenarioRunEntry(
                     start.Scenario,
                     start.RunId,
@@ -403,8 +462,9 @@ public sealed class DetectionReportService(
                     summary.WorkerProcessId,
                     summary.WorkerProcessName,
                     summary.WorkerWasTerminated,
-                    summary.MeasurementId ?? start.MeasurementId ?? end.MeasurementId);
+                    ids.FirstOrDefault(), start.SimulatorProcessId);
             })
+            .OfType<ScenarioRunEntry>()
             .OrderBy(run => run.StartedAt)
             .ToList();
     }
@@ -439,7 +499,7 @@ public sealed class DetectionReportService(
         return normalized;
     }
 
-    private static ScenarioSummaryInfo ReadScenarioSummary(string? summaryPath, string? logDirectory)
+    private static ScenarioSummaryInfo ReadScenarioSummary(string? summaryPath, string? logDirectory, string runId)
     {
         if (string.IsNullOrWhiteSpace(summaryPath))
         {
@@ -447,6 +507,8 @@ public sealed class DetectionReportService(
         }
 
         var candidates = new List<string> { summaryPath };
+        if (logDirectory is not null)
+            candidates.Insert(0, Path.Combine(logDirectory, "simulator_runs", Path.GetFileName(summaryPath)));
         if (!Path.IsPathRooted(summaryPath))
         {
             candidates.Add(Path.GetFullPath(summaryPath));
@@ -466,6 +528,8 @@ public sealed class DetectionReportService(
         {
             using var document = JsonDocument.Parse(File.ReadAllText(path));
             var root = document.RootElement;
+            if (TryGetString(root, "run_id", out var summaryRunId) && summaryRunId != runId)
+                return ScenarioSummaryInfo.Empty;
             TryGetInt(root, "worker_process_id", out var workerProcessId);
             TryGetString(root, "worker_process_name", out var workerProcessName);
             TryGetBool(root, "worker_was_terminated", out var workerWasTerminated);
@@ -495,9 +559,8 @@ public sealed class DetectionReportService(
                     return decision;
                 }
 
-                var timestamp = decision.Timestamp.Value;
                 var run = scenarioRuns
-                    .Where(candidate => timestamp >= candidate.StartedAt && timestamp <= candidate.FinishedAt)
+                    .Where(candidate => candidate.Matches(decision))
                     .OrderByDescending(candidate => candidate.StartedAt)
                     .FirstOrDefault();
 
@@ -538,8 +601,9 @@ public sealed class DetectionReportService(
         MeasurementMetadata metadata)
     {
         return runs
-            .Where(run => BelongsToMeasurement(run.MeasurementId, run.StartedAt, metadata)
-                || BelongsToMeasurement(run.MeasurementId, run.FinishedAt, metadata))
+            .Where(run => (metadata.ScenarioRunIds is not { Count: > 0 } || metadata.ScenarioRunIds.Contains(run.RunId))
+                && BelongsToMeasurement(run.MeasurementId, run.StartedAt, metadata)
+                && BelongsToMeasurement(run.MeasurementId, run.FinishedAt, metadata))
             .ToList();
     }
 
@@ -617,14 +681,18 @@ public sealed class DetectionReportService(
             var root = document.RootElement;
             if (!TryGetString(root, "eventType", out var eventType)
                 || (!string.Equals(eventType, "response_decision", StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(eventType, "SILRAD_ML_DECISION", StringComparison.OrdinalIgnoreCase))
+                    && !string.Equals(eventType, "SILRAD_ML_DECISION", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(eventType, "SILRAD_PROCESS_EVENT_DECISION", StringComparison.OrdinalIgnoreCase))
                 || !root.TryGetProperty("payload", out var payload))
             {
                 return false;
             }
             var isSilradPredictionEvent = string.Equals(eventType, "SILRAD_ML_DECISION", StringComparison.OrdinalIgnoreCase);
+            var isProcessEventPrediction = string.Equals(eventType, "SILRAD_PROCESS_EVENT_DECISION", StringComparison.OrdinalIgnoreCase);
+            if (isProcessEventPrediction && (!payload.TryGetProperty("model_available", out var available) || !available.GetBoolean()))
+                return false;
 
-            TryGetString(payload, "decision", out var decisionText);
+            TryGetString(payload, isProcessEventPrediction ? "final_decision" : "decision", out var decisionText);
             if (string.IsNullOrWhiteSpace(decisionText))
             {
                 TryGetString(payload, "ml_decision", out decisionText);
@@ -736,6 +804,7 @@ public sealed class DetectionReportService(
             TryGetBool(payload, "downgrade_applied", out var downgradeApplied);
             TryGetString(payload, "downgrade_reason", out var downgradeReason);
             TryGetString(payload, "heuristic_category", out var heuristicCategory);
+            TryGetString(payload, "run_id", out var runId);
             TryGetMeasurementId(root, payload, out var measurementId);
             TryGetTimestamp(root, out var timestamp);
             var features = ExtractFeatures(payload, source);
@@ -814,9 +883,9 @@ public sealed class DetectionReportService(
                 null,
                 null,
                 null,
-                null,
+                runId,
                 measurementId,
-                isSilradPredictionEvent);
+                isSilradPredictionEvent || isProcessEventPrediction);
             return true;
         }
         catch (JsonException)
@@ -902,13 +971,14 @@ public sealed class DetectionReportService(
             }
 
             TryGetString(payload, "target_directory", out var targetDirectory);
+            TryGetInt(payload, "simulator_process_id", out var simulatorPid);
             TryGetMeasurementId(root, payload, out var measurementId);
             start = new ScenarioStartEntry(
                 scenario!,
                 runId!,
                 startedAt!.Value,
                 targetDirectory,
-                measurementId);
+                measurementId, simulatorPid);
             return true;
         }
         catch (JsonException)
@@ -1469,7 +1539,8 @@ public sealed record MeasurementMetadata(
     [property: JsonPropertyName("dry_run")] bool DryRun,
     [property: JsonPropertyName("source_directory")] string? SourceDirectory = null,
     [property: JsonPropertyName("started_at")] DateTimeOffset? StartedAt = null,
-    [property: JsonPropertyName("finished_at")] DateTimeOffset? FinishedAt = null)
+    [property: JsonPropertyName("finished_at")] DateTimeOffset? FinishedAt = null,
+    [property: JsonPropertyName("scenario_run_ids")] IReadOnlyList<string>? ScenarioRunIds = null)
 {
     public static async Task<MeasurementMetadata?> TryReadAsync(string path, CancellationToken cancellationToken)
     {
@@ -1509,7 +1580,9 @@ public sealed record MeasurementMetadata(
                 dryRun ?? true,
                 sourceDirectory,
                 startedAt,
-                finishedAt);
+                finishedAt,
+                root.TryGetProperty("scenario_run_ids", out var ids) && ids.ValueKind == JsonValueKind.Array
+                    ? ids.Deserialize<string[]>() : null);
         }
         catch (JsonException)
         {
@@ -1801,7 +1874,7 @@ public sealed record SysmonEventCoverageReport(
             eventCodeCounts,
             eventCodeCounts,
             CountByCode(events.Where(IsSafeworkerEvent).Select(sysmonEvent => sysmonEvent.EventCode)),
-            events.Count(IsTestDirectoryEvent),
+            events.Count(item => IsTestDirectoryEvent(item, options.TargetDirectory)),
             events.Count(sysmonEvent => !string.IsNullOrWhiteSpace(sysmonEvent.TargetObject)),
             events.Count(sysmonEvent => sysmonEvent.EventCode == 1),
             events.Count(sysmonEvent => sysmonEvent.EventCode == 11),
@@ -1825,7 +1898,7 @@ public sealed record SysmonEventCoverageReport(
                 .Select(SysmonEventSample.FromEvent)
                 .ToList(),
             events
-                .Where(IsTestDirectoryEvent)
+                .Where(item => IsTestDirectoryEvent(item, options.TargetDirectory))
                 .OrderByDescending(sysmonEvent => sysmonEvent.Timestamp ?? DateTimeOffset.MinValue)
                 .Take(10)
                 .Select(SysmonEventSample.FromEvent)
@@ -1871,11 +1944,11 @@ public sealed record SysmonEventCoverageReport(
             || ContainsSafeworker(sysmonEvent.ParentCommandLine);
     }
 
-    private static bool IsTestDirectoryEvent(SysmonEventEntry sysmonEvent)
+    private static bool IsTestDirectoryEvent(SysmonEventEntry sysmonEvent, string targetDirectory)
     {
-        return IsUnderTestDirectory(sysmonEvent.TargetObject)
-            || IsUnderTestDirectory(sysmonEvent.Image)
-            || IsUnderTestDirectory(sysmonEvent.CommandLine);
+        return MeasurementPath.ContainsTarget(sysmonEvent.TargetObject, targetDirectory)
+            || MeasurementPath.ContainsTarget(sysmonEvent.Image, targetDirectory)
+            || MeasurementPath.ContainsTarget(sysmonEvent.CommandLine, targetDirectory);
     }
 
     private static bool ContainsSafeworker(string? value)
@@ -1884,11 +1957,6 @@ public sealed record SysmonEventCoverageReport(
             && value.Contains("RansomwareDefense.SafeWorker", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsUnderTestDirectory(string? value)
-    {
-        return !string.IsNullOrWhiteSpace(value)
-            && value.Contains(@"C:\RansomwareDefenseTest", StringComparison.OrdinalIgnoreCase);
-    }
 }
 
 public sealed record SysmonEventSample(
@@ -2107,7 +2175,7 @@ public sealed record SilradMlDecisionReport(
             MaxProbabilityByCode(silradDecisions),
             DecisionCountsByCode(silradDecisions),
             CountByCode(safeworkerDecisions.Select(decision => decision.EventCode)),
-            CountByCode(silradDecisions.Where(decision => IsUnderTestDirectory(decision.TargetObject)).Select(decision => decision.EventCode)),
+            CountByCode(silradDecisions.Where(decision => MeasurementPath.ContainsTarget(decision.TargetObject, options.TargetDirectory)).Select(decision => decision.EventCode)),
             fileRelatedDecisions.Count,
             MaxProbability(fileRelatedDecisions),
             registryRelatedDecisions.Count,
@@ -2115,7 +2183,7 @@ public sealed record SilradMlDecisionReport(
             silradDecisions
                 .OrderByDescending(decision => decision.Timestamp ?? DateTimeOffset.MinValue)
                 .Take(25)
-                .Select(SilradMlDecisionTrace.FromDecision)
+                .Select(decision => SilradMlDecisionTrace.FromDecision(decision, options.TargetDirectory))
                 .ToList());
     }
 
@@ -2174,11 +2242,6 @@ public sealed record SilradMlDecisionReport(
         return eventCode is 12 or 13 or 14;
     }
 
-    private static bool IsUnderTestDirectory(string? value)
-    {
-        return !string.IsNullOrWhiteSpace(value)
-            && value.Contains(@"C:\RansomwareDefenseTest", StringComparison.OrdinalIgnoreCase);
-    }
 
     private static bool IsSilradDecision(DecisionEntry decision)
     {
@@ -2266,7 +2329,7 @@ public sealed record SilradMlDecisionTrace(
     [property: JsonPropertyName("reason")] string? Reason,
     [property: JsonPropertyName("feature_summary")] IReadOnlyDictionary<string, object?>? FeatureSummary)
 {
-    public static SilradMlDecisionTrace FromDecision(DecisionEntry decision)
+    public static SilradMlDecisionTrace FromDecision(DecisionEntry decision, string targetDirectory = @"C:\RansomwareDefenseTest")
     {
         return new SilradMlDecisionTrace(
             decision.Timestamp,
@@ -2279,7 +2342,7 @@ public sealed record SilradMlDecisionTrace(
             ResolveParentProcessName(decision),
             ContainsSafeworker(decision.Image),
             ContainsSafeworker(decision.CommandLine),
-            IsUnderTestDirectory(decision.TargetObject),
+            MeasurementPath.ContainsTarget(decision.TargetObject, targetDirectory),
             string.IsNullOrWhiteSpace(decision.TargetObject) ? null : decision.TargetObject,
             decision.MlProbability ?? decision.Probability,
             decision.MlDecision ?? decision.Decision,
@@ -2359,11 +2422,6 @@ public sealed record SilradMlDecisionTrace(
         }
     }
 
-    private static bool IsUnderTestDirectory(string? path)
-    {
-        return !string.IsNullOrWhiteSpace(path)
-            && path.Contains(@"C:\RansomwareDefenseTest", StringComparison.OrdinalIgnoreCase);
-    }
 }
 
 public sealed record FileActivityModelComparisonReport(
@@ -2637,7 +2695,8 @@ public readonly record struct ScenarioStartEntry(
     string RunId,
     DateTimeOffset StartedAt,
     string? TargetDirectory,
-    string? MeasurementId);
+    string? MeasurementId,
+    int? SimulatorProcessId = null);
 
 public readonly record struct ScenarioEndEntry(
     string Scenario,
@@ -2657,7 +2716,40 @@ public sealed record ScenarioRunEntry(
     int? WorkerProcessId,
     string? WorkerProcessName,
     bool? WorkerWasTerminated,
-    string? MeasurementId);
+    string? MeasurementId,
+    int? SimulatorProcessId = null,
+    string? SimulatorGuid = null,
+    string? WorkerGuid = null)
+{
+    internal static bool IsImage(string? image, string name)
+    {
+        var file = Path.GetFileName(image?.Replace('\\', '/'));
+        return string.Equals(file, name + ".exe", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(file, name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public bool Matches(DecisionEntry decision)
+    {
+        if (decision.Timestamp is not { } timestamp) return false;
+        if (!string.IsNullOrWhiteSpace(decision.RunId))
+            return decision.RunId == RunId && timestamp >= StartedAt && timestamp <= FinishedAt.AddSeconds(30);
+        var candidate = decision.Attribution is { HasCandidate: true } ? decision.Attribution.BestCandidate : null;
+        var pid = decision.ProcessId ?? candidate?.ProcessId;
+        var image = decision.ProcessId.HasValue ? decision.Image ?? decision.ProcessName : candidate?.ImagePath ?? candidate?.ProcessName;
+        if (!(pid > 0)) return false;
+        var worker = pid == WorkerProcessId && IsImage(image, "RansomwareDefense.SafeWorker");
+        if (!worker && !(pid == SimulatorProcessId && IsImage(image, "RansomwareDefense.SafeSimulator"))) return false;
+        var guid = worker ? WorkerGuid : SimulatorGuid;
+        if (!string.IsNullOrWhiteSpace(guid) && !string.IsNullOrWhiteSpace(decision.ProcessGuid))
+            return string.Equals(guid, decision.ProcessGuid, StringComparison.OrdinalIgnoreCase);
+        return timestamp >= StartedAt && timestamp <= FinishedAt.AddSeconds(5);
+    }
+
+    public bool Matches(ResponseActionRecord action) =>
+        WorkerProcessId > 0 && action.TargetProcessId == WorkerProcessId
+        && IsImage(action.TargetProcessName ?? action.TargetProcessPath, "RansomwareDefense.SafeWorker")
+        && action.Timestamp >= StartedAt && action.Timestamp <= FinishedAt.AddSeconds(5);
+}
 
 public readonly record struct ScenarioSummaryInfo(
     int? WorkerProcessId,
@@ -2681,6 +2773,8 @@ public sealed record TestEvaluationReport(
     [property: JsonPropertyName("failed_scenarios")] int FailedScenarios,
     [property: JsonPropertyName("scenario_results")] IReadOnlyList<ScenarioEvaluationResult> ScenarioResults)
 {
+    [JsonPropertyName("inconclusive_scenarios")]
+    public int InconclusiveScenarios => ScenarioResults.Count(row => row.EvaluationStatus == "inconclusive");
     public static TestEvaluationReport Empty()
     {
         return new TestEvaluationReport(
@@ -2730,9 +2824,7 @@ public sealed record TestEvaluationReport(
         IReadOnlyList<ResponseActionRecord> responseActions)
     {
         return responseActions
-            .Where(action =>
-                action.Timestamp >= run.StartedAt
-                && action.Timestamp <= run.FinishedAt)
+            .Where(run.Matches)
             .ToList();
     }
 
@@ -2741,10 +2833,7 @@ public sealed record TestEvaluationReport(
         IReadOnlyList<DecisionEntry> decisions)
     {
         return decisions
-            .Where(decision =>
-                decision.Timestamp.HasValue
-                && decision.Timestamp.Value >= run.StartedAt
-                && decision.Timestamp.Value <= run.FinishedAt)
+            .Where(run.Matches)
             .ToList();
     }
 }
@@ -2761,11 +2850,11 @@ public sealed record ScenarioEvaluationResult(
     [property: JsonPropertyName("warn_count")] int WarnCount,
     [property: JsonPropertyName("block_count")] int BlockCount,
     [property: JsonPropertyName("detection_count")] int DetectionCount,
-    [property: JsonPropertyName("detection_rate")] double DetectionRate,
-    [property: JsonPropertyName("block_rate")] double BlockRate,
-    [property: JsonPropertyName("allow_rate")] double AllowRate,
-    [property: JsonPropertyName("max_probability")] double MaxProbability,
-    [property: JsonPropertyName("average_probability")] double AverageProbability,
+    [property: JsonPropertyName("detection_rate")] double? DetectionRate,
+    [property: JsonPropertyName("block_rate")] double? BlockRate,
+    [property: JsonPropertyName("allow_rate")] double? AllowRate,
+    [property: JsonPropertyName("max_probability")] double? MaxProbability,
+    [property: JsonPropertyName("average_probability")] double? AverageProbability,
     [property: JsonPropertyName("blocked_events")] IReadOnlyList<DetailedDecisionEvent> BlockedEvents,
     [property: JsonPropertyName("expected_result")] string ExpectedResult,
     [property: JsonPropertyName("evaluation_status")] string EvaluationStatus,
@@ -2814,8 +2903,7 @@ public sealed record ScenarioEvaluationResult(
             detectionRate,
             blockRate,
             allowRate,
-            successfulTestTerminations,
-            run.WorkerWasTerminated);
+            successfulTestTerminations);
 
         return new ScenarioEvaluationResult(
             measurementId,
@@ -2829,11 +2917,11 @@ public sealed record ScenarioEvaluationResult(
             warnCount,
             blockCount,
             detectionCount,
-            detectionRate,
-            blockRate,
-            allowRate,
-            probabilities.Count == 0 ? 0 : probabilities.Max(),
-            probabilities.Count == 0 ? 0 : probabilities.Average(),
+            totalDecisions == 0 ? null : detectionRate,
+            totalDecisions == 0 ? null : blockRate,
+            totalDecisions == 0 ? null : allowRate,
+            probabilities.Count == 0 ? null : probabilities.Max(),
+            probabilities.Count == 0 ? null : probabilities.Average(),
             blockedEvents,
             expectedResult,
             evaluation.Status,
@@ -2878,9 +2966,10 @@ public sealed record ScenarioEvaluationResult(
         double detectionRate,
         double blockRate,
         double allowRate,
-        int successfulTestTerminations,
-        bool? workerWasTerminated)
+        int successfulTestTerminations)
     {
+        if (totalDecisions == 0 && successfulTestTerminations == 0)
+            return new("inconclusive", "No decisions were recorded; detection cannot be evaluated from missing telemetry.");
         if (string.Equals(scenario, "controlled-real-encryption", StringComparison.OrdinalIgnoreCase))
         {
             if (blockCount == 0 || detectionRate < 0.25)
@@ -2898,7 +2987,7 @@ public sealed record ScenarioEvaluationResult(
 
         if (string.Equals(scenario, "controlled-real-encryption-prevention", StringComparison.OrdinalIgnoreCase))
         {
-            if ((successfulTestTerminations >= 1 || workerWasTerminated == true) && blockCount >= 1)
+            if (successfulTestTerminations >= 1 && blockCount >= 1)
             {
                 return new("passed", "Controlled encryption worker was blocked and terminated.");
             }
@@ -2972,14 +3061,16 @@ public sealed record ScenarioEvaluationResult(
 
         if (string.Equals(expectedResult, "controlled_termination", StringComparison.OrdinalIgnoreCase))
         {
-            return blockCount > 0 || successfulTestTerminations >= 1 || workerWasTerminated == true
-                ? new("passed", "Controlled termination demo reached a block or confirmed SafeWorker termination.")
-                : new("failed", "Controlled termination demo did not reach block or termination.");
+            if (successfulTestTerminations >= 1)
+                return new("passed", "The response log confirms SafeWorker termination.");
+            return blockCount > 0
+                ? new("partial_pass", "Block decision recorded without confirmed SafeWorker termination.")
+                : new("failed", "No block or confirmed termination was recorded.");
         }
 
         if (string.Equals(expectedResult, "process_window_warn_or_block", StringComparison.OrdinalIgnoreCase))
         {
-            if (successfulTestTerminations >= 1 || workerWasTerminated == true)
+            if (successfulTestTerminations >= 1)
             {
                 return new("passed", "Process/window aggregation produced controlled lab enforcement.");
             }
@@ -3020,7 +3111,7 @@ public sealed record ScenarioEvaluationResult(
 
     private static bool IsSuccessfulTestTermination(ResponseActionRecord action)
     {
-        return string.Equals(
+        return action.AttemptedRealAction && !action.DryRun && action.TerminationAllowed && string.Equals(
             action.RealActionResult,
             "controlled_test_process_terminated",
             StringComparison.OrdinalIgnoreCase);

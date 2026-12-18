@@ -1,0 +1,9 @@
+# Core package versions used for the 2026-12-08 process event experiment.
+pandas==3.0.2
+numpy==2.4.4
+scikit-learn==1.8.0
+joblib==1.5.3
+threadpoolctl==3.6.0
+fastapi==0.136.1
+uvicorn==0.46.0
+pydantic==2.13.4

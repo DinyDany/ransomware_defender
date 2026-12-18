@@ -1,4 +1,6 @@
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using RansomwareDefense.Agent.Detection;
 using RansomwareDefense.Agent;
 using RansomwareDefense.Agent.Configuration;
 using Xunit;
@@ -7,6 +9,48 @@ namespace RansomwareDefense.Agent.Tests;
 
 public sealed class ConfigurationTests
 {
+    [Fact]
+    public void ExplicitDirectoriesReplaceDefaultsInRegisteredAgent()
+    {
+        const string folder = @"C:\IsolatedMeasurement\test-files";
+        var config = new ConfigurationBuilder().SetBasePath(FindAgentDirectory())
+            .AddJsonFile("appsettings.json").AddJsonFile("appsettings.DemoSafe.json")
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["WatchDirectories:0"] = folder, ["MonitoringScope:ProtectedPaths:0"] = folder
+            }).Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddRansomwareDefenseAgentServices(config);
+        using var provider = services.BuildServiceProvider();
+        var options = provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<AgentOptions>>().Value;
+        Assert.Equal(folder, Assert.Single(options.WatchDirectories));
+        Assert.Equal(folder, Assert.Single(options.MonitoringScope.ProtectedPaths));
+    }
+
+    [Theory]
+    [InlineData("SilradProcessEvents", true)]
+    [InlineData("SilradProcessEventsEnforced", false)]
+    public void ProcessProfiles_BindEffectiveConfigurationAndResolveDetector(string profile, bool dryRun)
+    {
+        var configuration = new ConfigurationBuilder().SetBasePath(FindAgentDirectory())
+            .AddJsonFile("appsettings.json").AddJsonFile($"appsettings.{profile}.json").Build();
+        var options = configuration.Get<AgentOptions>()!;
+        new ProfileValidator().Validate(options);
+        Assert.True(options.Model.IsProcessEventModel);
+        Assert.Equal(dryRun, options.DryRun);
+        Assert.Equal(dryRun, options.Response.DryRun);
+        Assert.False(options.EnableFileActivityMonitor);
+        Assert.False(options.SilradModel.Aggregation.Enabled);
+        Assert.Contains("silrad_process_events", options.JsonLogPath);
+        Assert.True(options.MonitoringScope.LabOnly);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddRansomwareDefenseAgentServices(configuration);
+        using var provider = services.BuildServiceProvider();
+        Assert.NotNull(provider.GetRequiredService<SilradProcessEventDetector>());
+    }
+
     [Fact]
     public void Appsettings_BindsExpectedAgentOptions()
     {
@@ -48,17 +92,17 @@ public sealed class ConfigurationTests
         Assert.Equal(0.3, options.Attribution.MinConfidenceForReporting);
         Assert.Contains("System", options.Attribution.NeverAttributeProcessNames);
         Assert.Contains("powershell", options.Attribution.LowConfidenceProcessNames);
-        Assert.True(options.EnableFileActivityMonitor);
+        Assert.False(options.EnableFileActivityMonitor);
         Assert.True(options.EnableSysmonEventMonitor);
         Assert.Equal("Microsoft-Windows-Sysmon/Operational", options.SysmonLogName);
         Assert.Equal(@"ml-python\models\silrad_feature_columns.json", options.ModelFeatureColumnsPath);
-        Assert.True(options.Monitoring.EnableFileActivityMonitor);
+        Assert.False(options.Monitoring.EnableFileActivityMonitor);
         Assert.True(options.Monitoring.EnableSysmonEventMonitor);
         Assert.Equal("Microsoft-Windows-Sysmon/Operational", options.Monitoring.SysmonLogName);
         Assert.Equal("REST", options.Model.Mode);
         Assert.Equal("http://127.0.0.1:8000/predict", options.Model.RestEndpoint);
         Assert.Equal(@"ml-python\models\silrad_feature_columns.json", options.Model.FeatureColumnsPath);
-        Assert.True(options.FileActivityModel.EnableFileActivityModel);
+        Assert.False(options.FileActivityModel.EnableFileActivityModel);
         Assert.Equal("http://127.0.0.1:8000/predict-file-activity", options.FileActivityModel.Endpoint);
         Assert.Equal(0.3, options.FileActivityModel.WarnThreshold);
         Assert.Equal(0.7, options.FileActivityModel.BlockThreshold);

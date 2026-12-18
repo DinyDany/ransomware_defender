@@ -40,20 +40,23 @@ def normalize_ids(values: pd.Series) -> set[str]:
     return set(cleaned.tolist())
 
 
-def compute_run_id_overlap(holdout_frame: pd.DataFrame, training_csv: str | Path) -> int:
+def compute_run_id_overlap(holdout_frame: pd.DataFrame, training_csv: str | Path) -> int | None:
     if "run_id" not in holdout_frame.columns:
-        return 0
+        return None
 
     training_path = Path(training_csv)
     if not training_path.exists():
-        return 0
+        return None
 
-    training = pd.read_csv(training_path)
-    if "run_id" not in training.columns:
-        return 0
+    # Older training logs have 20 columns, later rows append six more.
+    training = pd.read_csv(training_path, usecols=lambda name: name == "run_id", dtype=str)
+    if "run_id" not in training.columns or training.empty:
+        return None
 
     holdout_ids = normalize_ids(holdout_frame["run_id"])
     training_ids = normalize_ids(training["run_id"])
+    if not holdout_ids or not training_ids:
+        return None
     return len(holdout_ids.intersection(training_ids))
 
 
@@ -147,6 +150,7 @@ def evaluate_holdout(
     tn, fp, fn, tp = matrix.ravel()
     overlap_count = compute_run_id_overlap(labeled, training_csv)
     leakage_warning = (
+        "Training and holdout run IDs could not be verified." if overlap_count is None else
         "Holdout contains run_id values that also exist in training data." if overlap_count > 0 else None
     )
 
@@ -171,7 +175,7 @@ def evaluate_holdout(
         "scenario_breakdown": build_scenario_breakdown(labeled, labels, probabilities, predictions),
         "train_holdout_run_id_overlap_count": overlap_count,
         "possible_holdout_leakage_warning": leakage_warning,
-        "notes": "Holdout validation uses newly collected safe simulator data not used for training.",
+        "notes": "Safe simulator evaluation. Overlap is checked against the available training log only.",
     }
 
     path = Path(output_path)

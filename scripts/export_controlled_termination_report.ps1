@@ -102,49 +102,38 @@ $missingFiles = [System.Collections.Generic.List[string]]::new()
 $runMetadata = Get-MeasurementMetadata `
     -SourceDirectory $sourceDirectory `
     -LogsDirectory $logsDirectory `
-    -MeasurementType "Controlled termination demo" `
-    -CreateIfMissing
+    -MeasurementType "Controlled termination demo"
 
-$responseReportPath = Join-Path $sourceDirectory "response_report.json"
 $responseActionsPath = Join-Path $sourceDirectory "response_actions.jsonl"
-$testReportPath = Join-Path $sourceDirectory "test_evaluation_report.json"
 $workerStatePath = Join-Path $sourceDirectory "controlled_worker_state.json"
 $simulatorRunsPath = Join-Path $sourceDirectory "simulator_runs"
 
-$responseReport = Read-OptionalJson -Path $responseReportPath -MissingFiles $missingFiles
-$testReport = Read-OptionalJson -Path $testReportPath -MissingFiles $missingFiles
 $workerState = Read-OptionalJson -Path $workerStatePath -MissingFiles $missingFiles
 $responseActions = Read-JsonLines -Path $responseActionsPath -MissingFiles $missingFiles
 
-$summary = $null
-if (Test-Path -LiteralPath $simulatorRunsPath) {
-    $summaryFile = Get-ChildItem -LiteralPath $simulatorRunsPath -Filter "*controlled-termination-demo.json" -File |
-        Sort-Object LastWriteTimeUtc -Descending |
-        Select-Object -First 1
-    if ($summaryFile) {
-        $summary = Read-OptionalJson -Path $summaryFile.FullName -MissingFiles $missingFiles
-    } else {
-        $missingFiles.Add("simulator_runs/*controlled-termination-demo.json")
-    }
-} else {
-    $missingFiles.Add("simulator_runs")
-}
-
+$summaries = @(Get-ChildItem -LiteralPath $simulatorRunsPath -Filter "*controlled-termination-demo.json" -File -ErrorAction SilentlyContinue |
+    ForEach-Object {
+        $item = Read-OptionalJson -Path $_.FullName -MissingFiles $missingFiles
+        if ($item.measurement_id -eq $runMetadata.measurement_id -and $item.run_id -eq $_.BaseName -and
+            $item.scenario -eq "controlled-termination-demo" -and [int]$item.worker_process_id -gt 0 -and
+            (-not $runMetadata.scenario_run_ids -or $item.run_id -in $runMetadata.scenario_run_ids)) { $item }
+    })
+if ($summaries.Count -ne 1) { throw "Expected one controlled SafeWorker scenario for this measurement." }
+$summary = $summaries[0]
+if ($workerState.worker_process_id -ne $summary.worker_process_id) { $workerState = $null }
 $safeWorkerActions = @($responseActions | Where-Object {
-    ([string](Get-PropertyOrNull $_ "real_action_result")).Equals("controlled_test_process_terminated", [System.StringComparison]::OrdinalIgnoreCase) -or
-    ([string](Get-PropertyOrNull $_ "target_process_name")).Equals("RansomwareDefense.SafeWorker", [System.StringComparison]::OrdinalIgnoreCase)
+    ($_.measurement_id -eq $runMetadata.measurement_id -or
+        ($_.measurement_id -eq $summary.run_id -and $summary.worker_was_terminated -eq $true -and
+         $summary.run_id -in $runMetadata.scenario_run_ids)) -and
+    $_.target_process_name -eq "RansomwareDefense.SafeWorker" -and
+    $_.target_process_id -eq $summary.worker_process_id -and
+    [DateTimeOffset]$_.timestamp -ge [DateTimeOffset]$summary.started_at -and
+    [DateTimeOffset]$_.timestamp -le [DateTimeOffset]$summary.finished_at
 })
 
 $latestAction = $safeWorkerActions |
     Sort-Object { [DateTimeOffset]::Parse([string]$_.timestamp).UtcDateTime } -Descending |
     Select-Object -First 1
-
-$scenarioResult = $null
-if ($testReport -and $testReport.scenario_results) {
-    $scenarioResult = @($testReport.scenario_results | Where-Object {
-        [string]$_.scenario -eq "controlled-termination-demo"
-    } | Select-Object -First 1)
-}
 
 $workerProcessId = if ($latestAction -and $latestAction.target_process_id) {
     $latestAction.target_process_id
@@ -176,41 +165,19 @@ $workerProcessPath = if ($latestAction -and $latestAction.target_process_path) {
     $null
 }
 
-$successfulTerminations = if ($responseReport -and $null -ne $responseReport.successful_test_terminations) {
-    [int]$responseReport.successful_test_terminations
-} else {
-    @($responseActions | Where-Object {
-        ([string](Get-PropertyOrNull $_ "real_action_result")).Equals("controlled_test_process_terminated", [System.StringComparison]::OrdinalIgnoreCase)
-    }).Count
-}
-
-$deniedTerminations = if ($responseReport -and $null -ne $responseReport.denied_terminations) {
-    [int]$responseReport.denied_terminations
-} else {
-    @($responseActions | Where-Object { (Get-PropertyOrNull $_ "termination_allowed") -eq $false }).Count
-}
-
-$realActions = if ($responseReport -and $null -ne $responseReport.real_actions) {
-    [int]$responseReport.real_actions
-} else {
-    @($responseActions | Where-Object { (Get-PropertyOrNull $_ "dryRun") -eq $false }).Count
-}
-
-$attempted = if ($latestAction) {
-    [bool](Get-PropertyOrNull $latestAction "attempted_real_action")
-} elseif ($responseReport -and $responseReport.attempted_real_actions) {
-    [int]$responseReport.attempted_real_actions -gt 0
-} else {
-    $false
-}
-
-$success = $successfulTerminations -ge 1 -or
-    ($latestAction -and ([string]$latestAction.real_action_result).Equals("controlled_test_process_terminated", [System.StringComparison]::OrdinalIgnoreCase))
+$successfulTerminations = @($safeWorkerActions | Where-Object {
+    $_.dryRun -eq $false -and $_.attempted_real_action -eq $true -and $_.termination_allowed -eq $true -and
+    $_.real_action_result -eq "controlled_test_process_terminated"
+}).Count
+$deniedTerminations = @($safeWorkerActions | Where-Object { $_.termination_allowed -eq $false }).Count
+$realActions = @($safeWorkerActions | Where-Object { $_.dryRun -eq $false -and $_.attempted_real_action -eq $true }).Count
+$attempted = $realActions -gt 0
+$success = $successfulTerminations -ge 1
 
 $dryRun = if ($latestAction -and $null -ne (Get-PropertyOrNull $latestAction "dryRun")) {
     [bool]$latestAction.dryRun
 } else {
-    -not $success
+    $runMetadata.dry_run
 }
 
 $targetNameAllowed = [string]$workerProcessName -eq "RansomwareDefense.SafeWorker"
@@ -221,7 +188,7 @@ $report = [ordered]@{
     measurement_id = $runMetadata.measurement_id
     measurement_name = $runMetadata.measurement_name
     measurement_type = $runMetadata.measurement_type
-    active_profile = if ($responseReport -and $responseReport.active_profile) { $responseReport.active_profile } else { $runMetadata.active_profile }
+    active_profile = $runMetadata.active_profile
     dry_run = $dryRun
     scenario = "controlled-termination-demo"
     worker_process_id = $workerProcessId
@@ -242,8 +209,8 @@ $report = [ordered]@{
     termination_reason = if ($latestAction) { $latestAction.termination_reason } else { "No SafeWorker response action found." }
     real_action_result = if ($latestAction) { $latestAction.real_action_result } else { "not_found" }
     evaluation_result = [ordered]@{
-        expected_result = if ($scenarioResult -and $scenarioResult.expected_result) { $scenarioResult.expected_result } else { "controlled_termination" }
-        test_passed = if ($scenarioResult -and $null -ne $scenarioResult.test_passed) { [bool]$scenarioResult.test_passed } else { [bool]$success }
+        expected_result = "controlled_termination"
+        test_passed = [bool]$success
     }
     missing_files = @($missingFiles)
 }

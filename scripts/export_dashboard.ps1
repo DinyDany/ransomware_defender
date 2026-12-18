@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$InputDirectory,
     [string]$OutputFile,
     [string]$MeasurementName,
@@ -13,6 +13,7 @@ $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $logsDirectory = Join-Path $repoRoot "logs"
 . (Join-Path $PSScriptRoot "report_formatting.ps1")
 . (Join-Path $PSScriptRoot "measurement_metadata.ps1")
+. (Join-Path $PSScriptRoot "measurement_export_scope.ps1")
 Initialize-ExportPerformance
 $dashboardPath = if ([string]::IsNullOrWhiteSpace($OutputFile)) {
     Join-Path $logsDirectory "dashboard.html"
@@ -38,7 +39,9 @@ function Read-OptionalJson {
     }
 
     try {
-        return Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $report = Read-MeasurementExportReport $path
+        if (-not $report -and $MissingReports) { $MissingReports.Add("$FileName (not bound to this measurement)") }
+        return $report
     } catch {
         if ($MissingReports) {
             $MissingReports.Add("$FileName (invalid JSON)")
@@ -96,15 +99,15 @@ function BadgeClass {
     param($Value)
 
     $text = ([string]$Value).ToLowerInvariant()
-    if ($text -in @("healthy", "passed", "true", "allow")) {
+    if ($text -in @("healthy", "passed", "allow")) {
         return "good"
     }
 
-    if ($text -in @("warning", "warn", "degraded", "medium", "partial", "partial_pass")) {
+    if ($text -in @("warning", "warn", "degraded", "medium", "partial", "partial_pass", "inconclusive")) {
         return "warn"
     }
 
-    if ($text -in @("block", "high", "failed", "false", "unhealthy", "insufficient")) {
+    if ($text -in @("block", "high", "failed", "unhealthy", "insufficient")) {
         return "bad"
     }
 
@@ -116,7 +119,31 @@ function Badge {
 
     $text = Format-Value $Value
     $class = BadgeClass $text
+    if ($text -eq "partial_pass") { $text = "partial pass" }
     return "<span class=""badge $class"">$(HtmlEncode $text)</span>"
+}
+
+function Format-ProcessName {
+    param($Image)
+    if ([string]::IsNullOrWhiteSpace([string]$Image)) { return "—" }
+    return ([string]$Image -split '[\\/]')[-1]
+}
+
+function Format-ReportTime {
+    param($Value)
+    $formatted = Format-HumanLocalDateTime $Value
+    if ($formatted -match ' (\d{2}:\d{2}:\d{2})$') { return $Matches[1] }
+    return $formatted
+}
+
+function Add-ReportMetrics {
+    param([System.Collections.IDictionary]$Values)
+    $html.Add('<dl class="facts">')
+    foreach ($entry in $Values.GetEnumerator()) {
+        if ($null -eq $entry.Value -or [string]::IsNullOrWhiteSpace([string]$entry.Value)) { continue }
+        $html.Add("<div><dt>$(HtmlEncode $entry.Key)</dt><dd>$(HtmlEncode (Format-Value $entry.Value))</dd></div>")
+    }
+    $html.Add('</dl>')
 }
 
 function MissingSection {
@@ -133,7 +160,7 @@ function Read-OptionalJsonPath {
     }
 
     try {
-        return Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+        return Read-MeasurementExportReport $Path
     } catch {
         return $null
     }
@@ -268,27 +295,12 @@ $sourceDirectory = Resolve-MeasurementSourceDirectory `
     -RepoRoot $repoRoot `
     -LogsDirectory $logsDirectory
 
-$runMetadata = Get-MeasurementMetadata `
-    -SourceDirectory $sourceDirectory `
-    -LogsDirectory $logsDirectory `
-    -MeasurementName $MeasurementName `
-    -MeasurementType $MeasurementType `
-    -MeasurementId $MeasurementId `
-    -CreateIfMissing
+$runMetadata = Initialize-MeasurementExportScope -SourceDirectory $sourceDirectory -RequestedMeasurementId $MeasurementId
 $MeasurementName = [string]$runMetadata.measurement_name
 $MeasurementType = [string]$runMetadata.measurement_type
 $MeasurementId = [string]$runMetadata.measurement_id
-$resolvedLogsDirectory = (Resolve-Path -LiteralPath $logsDirectory).Path
-$resolvedSourceDirectory = if (Test-Path -LiteralPath $sourceDirectory) {
-    (Resolve-Path -LiteralPath $sourceDirectory).Path
-} else {
-    [System.IO.Path]::GetFullPath($sourceDirectory)
-}
-$isRunArchiveInput = $resolvedSourceDirectory.StartsWith(
-    (Join-Path $resolvedLogsDirectory "runs").TrimEnd('\') + "\",
-    [StringComparison]::OrdinalIgnoreCase)
 $measurementScope = Get-CurrentMeasurementScope -SourceDirectory $sourceDirectory -LogsDirectory $logsDirectory -MeasurementId $MeasurementId
-$expectedReports = @(Get-ExpectedReportNames -MeasurementType $MeasurementType)
+$expectedReports = @(Get-ExpectedReportNames -MeasurementType $MeasurementType -Metadata $runMetadata)
 
 $missingReports = [System.Collections.Generic.List[string]]::new()
 $health = Read-OptionalJson -Directory $sourceDirectory -FileName "health_status.json" -MissingReports $(if ($expectedReports -contains "health_status.json") { $missingReports } else { $null })
@@ -296,32 +308,11 @@ $testReport = Read-OptionalJson -Directory $sourceDirectory -FileName "test_eval
 $detection = Read-OptionalJson -Directory $sourceDirectory -FileName "detection_report.json" -MissingReports $(if ($expectedReports -contains "detection_report.json") { $missingReports } else { $null })
 $alert = Read-OptionalJson -Directory $sourceDirectory -FileName "alert_report.json" -MissingReports $(if ($expectedReports -contains "alert_report.json") { $missingReports } else { $null })
 $response = Read-OptionalJson -Directory $sourceDirectory -FileName "response_report.json" -MissingReports $(if ($expectedReports -contains "response_report.json") { $missingReports } else { $null })
-$testReport = Set-TestReportMeasurementScope `
-    -TestReport $testReport `
-    -RunMetadata $runMetadata `
-    -MeasurementId $MeasurementId `
-    -StartedAt $runMetadata.started_at `
-    -FinishedAt $runMetadata.finished_at `
-    -SourceDirectory $sourceDirectory `
-    -LogsDirectory $logsDirectory
-$detection = Get-ScopedDetectionReport -DetectionReport $detection -SourceDirectory $sourceDirectory -LogsDirectory $logsDirectory -Scope $measurementScope
-$alert = Get-ScopedAlertReport -AlertReport $alert -SourceDirectory $sourceDirectory -LogsDirectory $logsDirectory -Scope $measurementScope
-$response = Get-ScopedResponseReport -ResponseReport $response -SourceDirectory $sourceDirectory -LogsDirectory $logsDirectory -Scope $measurementScope
+# The shared export reader already validates the complete report, including
+# nested rows. Never reconstruct missing results from shared live JSONL logs.
 $fileActivityMetrics = Read-OptionalJsonPath (Join-Path $sourceDirectory "file_activity_model_metrics.json")
-if (-not $fileActivityMetrics) {
-    $fileActivityMetrics = Read-OptionalJsonPath (Join-Path $repoRoot "ml-python\reports\file_activity_model_metrics.json")
-}
 $fileActivityEvaluation = Read-OptionalJsonPath (Join-Path $sourceDirectory "file_activity_model_evaluation.json")
-if (-not $fileActivityEvaluation) {
-    $fileActivityEvaluation = Read-OptionalJsonPath (Join-Path $repoRoot "ml-python\reports\file_activity_model_evaluation.json")
-}
 $fileActivityMetadata = Read-OptionalJsonPath (Join-Path $sourceDirectory "file_activity_model_metadata.json")
-if (-not $fileActivityMetadata) {
-    $fileActivityMetadata = Read-OptionalJsonPath (Join-Path $repoRoot "ml-python\models\file_activity_model_metadata.json")
-}
-if (-not $fileActivityMetadata) {
-    $fileActivityMetadata = Read-OptionalJsonPath (Join-Path $repoRoot "ml-python\models\file_activity_window_model_metadata.json")
-}
 $fileActivitySummarySource = if ($fileActivityEvaluation) {
     $fileActivityEvaluation
 } elseif ($fileActivityMetrics) {
@@ -332,28 +323,17 @@ $fileActivitySummarySource = if ($fileActivityEvaluation) {
     $null
 }
 $fileActivityHoldout = Read-OptionalJsonPath (Join-Path $sourceDirectory "file_activity_model_holdout_report.json")
-if (-not $fileActivityHoldout -and -not $isRunArchiveInput) {
-    $fileActivityHoldout = Read-OptionalJsonPath (Join-Path $logsDirectory "file_activity_model_holdout_report.json")
-}
 if (-not $fileActivityHoldout -and $expectedReports -contains "file_activity_model_holdout_report.json") {
     $missingReports.Add("file_activity_model_holdout_report.json")
 }
 $fileActivityComparison = Read-OptionalJsonPath (Join-Path $sourceDirectory "file_activity_model_comparison_report.json")
-if (-not $fileActivityComparison -and -not $isRunArchiveInput) {
-    $fileActivityComparison = Read-OptionalJsonPath (Join-Path $logsDirectory "file_activity_model_comparison_report.json")
-}
-$fileActivityComparison = Get-ScopedFileActivityComparisonReport `
-    -ComparisonReport $fileActivityComparison `
-    -SourceDirectory $sourceDirectory `
-    -LogsDirectory $logsDirectory `
-    -Scope $measurementScope
 if (-not $fileActivityComparison -and $expectedReports -contains "file_activity_model_comparison_report.json") {
     $missingReports.Add("file_activity_model_comparison_report.json")
 }
 $benignBaselinePath = Join-Path $sourceDirectory "benign_baseline_report.json"
 $benignBaseline = if (Test-Path -LiteralPath $benignBaselinePath) {
     try {
-        Get-Content -LiteralPath $benignBaselinePath -Raw | ConvertFrom-Json
+        Read-MeasurementExportReport $benignBaselinePath
     } catch {
         $null
     }
@@ -367,7 +347,7 @@ $benignBaseline = Get-CurrentMeasurementReportOrNull `
 $controlledTerminationPath = Join-Path $sourceDirectory "controlled_termination_report.json"
 $controlledTermination = if (Test-Path -LiteralPath $controlledTerminationPath) {
     try {
-        Get-Content -LiteralPath $controlledTerminationPath -Raw | ConvertFrom-Json
+        Read-MeasurementExportReport $controlledTerminationPath
     } catch {
         $null
     }
@@ -381,63 +361,24 @@ $controlledTermination = Get-CurrentMeasurementReportOrNull `
 if (-not $controlledTermination -and $expectedReports -contains "controlled_termination_report.json") {
     $missingReports.Add("controlled_termination_report.json")
 }
-$controlledTerminationSuccessful = $controlledTermination -and $controlledTermination.controlled_termination_successful
 $controlledEncryptionPrevention = Read-OptionalJsonPath (Join-Path $sourceDirectory "controlled_encryption_prevention_report.json")
-if (-not $controlledEncryptionPrevention -and -not $isRunArchiveInput) {
-    $controlledEncryptionPrevention = Read-OptionalJsonPath (Join-Path $logsDirectory "controlled_encryption_prevention_report.json")
-}
 $advancedRansomwareLikeReport = Read-OptionalJsonPath (Join-Path $sourceDirectory "advanced_ransomware_like_report.json")
-if (-not $advancedRansomwareLikeReport -and -not $isRunArchiveInput) {
-    $advancedRansomwareLikeReport = Read-OptionalJsonPath (Join-Path $logsDirectory "advanced_ransomware_like_report.json")
-}
 $isolatedLabEnforcementReport = Read-OptionalJsonPath (Join-Path $sourceDirectory "isolated_lab_enforcement_report.json")
-if (-not $isolatedLabEnforcementReport -and -not $isRunArchiveInput) {
-    $isolatedLabEnforcementReport = Read-OptionalJsonPath (Join-Path $logsDirectory "isolated_lab_enforcement_report.json")
-}
 $silradDecisionReport = Read-OptionalJsonPath (Join-Path $sourceDirectory "silrad_ml_decision_report.json")
-if (-not $silradDecisionReport -and -not $isRunArchiveInput) {
-    $silradDecisionReport = Read-OptionalJsonPath (Join-Path $logsDirectory "silrad_ml_decision_report.json")
-}
 $silradProcessWindowReport = Read-OptionalJsonPath (Join-Path $sourceDirectory "silrad_process_window_report.json")
-if (-not $silradProcessWindowReport -and -not $isRunArchiveInput) {
-    $silradProcessWindowReport = Read-OptionalJsonPath (Join-Path $logsDirectory "silrad_process_window_report.json")
-}
 $sysmonCoverageReport = Read-OptionalJsonPath (Join-Path $sourceDirectory "sysmon_event_coverage_report.json")
-if (-not $sysmonCoverageReport -and -not $isRunArchiveInput) {
-    $sysmonCoverageReport = Read-OptionalJsonPath (Join-Path $logsDirectory "sysmon_event_coverage_report.json")
-}
 $sysmonReadinessReport = Read-OptionalJsonPath (Join-Path $sourceDirectory "sysmon_silrad_readiness_report.json")
-if (-not $sysmonReadinessReport -and -not $isRunArchiveInput) {
-    $sysmonReadinessReport = Read-OptionalJsonPath (Join-Path $logsDirectory "sysmon_silrad_readiness_report.json")
-}
-if (-not $sysmonReadinessReport) {
-    $sysmonReadinessReport = Read-OptionalJsonPath (Join-Path $logsDirectory "sysmon_readiness\sysmon_silrad_readiness_report.json")
-}
-$silradVerificationReport = Read-OptionalJsonPath (Join-Path $sourceDirectory "silrad_model_verification_report.json")
-if (-not $silradVerificationReport) {
-    $silradVerificationReport = Read-OptionalJsonPath (Join-Path $logsDirectory "silrad_verification\silrad_model_verification_report.json")
-}
 $testReport = Update-TestReportAggregateScenarioFields `
     -TestReport $testReport `
     -SilradProcessWindowReport $silradProcessWindowReport `
     -AdvancedRansomwareLikeReport $advancedRansomwareLikeReport `
     -IsolatedLabEnforcementReport $isolatedLabEnforcementReport `
     -ControlledEncryptionPreventionReport $controlledEncryptionPrevention
-$safeWorkerFeatureGapReport = Read-OptionalJsonPath (Join-Path $sourceDirectory "safe_worker_silrad_feature_gap_report.json")
-if (-not $safeWorkerFeatureGapReport -and -not $isRunArchiveInput) {
-    $safeWorkerFeatureGapReport = Read-OptionalJsonPath (Join-Path $logsDirectory "safe_worker_silrad_feature_gap_report.json")
-}
 $profileMetadata = Read-OptionalJsonPath (Join-Path $sourceDirectory "profile_measurement_metadata.json")
 $measurementContext = Read-OptionalJsonPath (Join-Path $sourceDirectory "current_measurement_context.json")
-if (-not $measurementContext -and -not $isRunArchiveInput) {
-    $measurementContext = Read-OptionalJsonPath (Join-Path $logsDirectory "current_measurement_context.json")
-}
 
 $controlledEncryptionRuns = @()
 $simulatorRunDirectory = Join-Path $sourceDirectory "simulator_runs"
-if (-not (Test-Path -LiteralPath $simulatorRunDirectory) -and -not $isRunArchiveInput) {
-    $simulatorRunDirectory = Join-Path $logsDirectory "simulator_runs"
-}
 if (Test-Path -LiteralPath $simulatorRunDirectory) {
     $controlledEncryptionRuns = @(Get-ChildItem -LiteralPath $simulatorRunDirectory -Filter "*controlled-real-encryption*.json" -File |
         ForEach-Object {
@@ -489,18 +430,13 @@ $dryRun = if ($runMetadata -and $null -ne $runMetadata.dry_run) {
 } else {
     "unknown"
 }
-$measurementStatus = if ($runMetadata -and $runMetadata.status) { [string]$runMetadata.status } else { "unknown" }
-$measurementCreatedAt = if ($runMetadata -and $runMetadata.created_at) { Format-HumanLocalDateTime $runMetadata.created_at } else { "unknown" }
-$measurementStartedAt = if ($runMetadata -and $runMetadata.started_at) { Format-HumanLocalDateTime $runMetadata.started_at } else { "unknown" }
-$measurementFinishedAt = if ($runMetadata -and $runMetadata.finished_at) { Format-HumanLocalDateTime $runMetadata.finished_at } else { "unknown" }
+$measurementStartedAt = Format-HumanLocalDateTime $runMetadata.started_at
+$measurementFinishedAt = Format-HumanLocalDateTime $runMetadata.finished_at
+if ($measurementStartedAt -match '^\S+ ' -and $measurementFinishedAt.StartsWith($Matches[0])) {
+    $measurementFinishedAt = Format-ReportTime $runMetadata.finished_at
+}
 $measurementDuration = if ($runMetadata -and $null -ne $runMetadata.duration_seconds) { "$($runMetadata.duration_seconds)s" } else { "unknown" }
-$generatedAtDate = (Get-Date).ToUniversalTime()
-$generatedAt = Format-HumanLocalDateTime $generatedAtDate
 $isFinalMeasurementSource = Test-FinalMeasurementSource -SourceDirectory $sourceDirectory -LogsDirectory $logsDirectory
-$containsControlledTerminationData = [bool]($controlledTermination -or ($response -and $null -ne $response.successful_test_terminations -and [int]$response.successful_test_terminations -gt 0) -or ($response -and $null -ne $response.real_actions -and [int]$response.real_actions -gt 0))
-$containsBenignBaselineData = [bool]$benignBaseline
-$containsFileActivityMlMetrics = [bool]($fileActivitySummarySource)
-$mixedDataWarning = [string]::Equals([string]$activeProfile, "DemoSafe", [System.StringComparison]::OrdinalIgnoreCase) -and $containsControlledTerminationData
 
 if ([string]::IsNullOrWhiteSpace($MeasurementName)) {
     if ($profileMetadata -and $profileMetadata.measurement_name) {
@@ -540,24 +476,8 @@ if ([string]::IsNullOrWhiteSpace($MeasurementType)) {
     }
 }
 $exportSourceRelative = Get-RelativePath -BasePath $repoRoot -TargetPath $sourceDirectory
-$rawSourceDirectory = [System.IO.Path]::GetFullPath($sourceDirectory)
-$healthTimestamp = $null
-$healthTimestampDisplay = $null
-$healthStatusAgeSeconds = $null
-$healthDataFresh = $false
-if ($health -and $health.timestamp) {
-    try {
-        $healthTimestamp = [DateTimeOffset]::Parse([string]$health.timestamp).ToUniversalTime()
-        $healthTimestampDisplay = Format-HumanLocalDateTime $healthTimestamp
-        $healthStatusAgeSeconds = [math]::Max(0, [math]::Round(($generatedAtDate - $healthTimestamp.UtcDateTime).TotalSeconds, 0))
-        $healthDataFresh = $healthStatusAgeSeconds -lt 60
-    } catch {
-        $healthTimestamp = $null
-        $healthTimestampDisplay = $health.timestamp
-        $healthStatusAgeSeconds = $null
-        $healthDataFresh = $false
-    }
-}
+$exportQuality = Get-MeasurementExportQuality -Metadata $runMetadata -TestReport $testReport
+$inconclusiveCount = @($testReport.scenario_results | Where-Object evaluation_status -eq "inconclusive").Count
 $html = [System.Collections.Generic.List[string]]::new()
 
 $html.Add("<!doctype html>")
@@ -600,7 +520,8 @@ header {
 h1 { margin: 0 0 8px; font-size: 28px; letter-spacing: 0; }
 h2 { margin: 0 0 14px; font-size: 18px; letter-spacing: 0; }
 main { padding: 24px 32px 40px; display: grid; gap: 18px; }
-.meta { display: flex; gap: 10px; flex-wrap: wrap; color: #dbeafe; font-size: 14px; }
+.meta { display: flex; gap: 6px 12px; flex-wrap: wrap; color: #dbeafe; font-size: 14px; }
+.meta span { min-width: 0; }
 .meta.secondary { margin-top: 8px; color: #b7c6d8; font-size: 12px; }
 .section {
   background: var(--panel);
@@ -620,29 +541,33 @@ main { padding: 24px 32px 40px; display: grid; gap: 18px; }
 .value { margin-top: 4px; font-size: 20px; font-weight: 650; overflow-wrap: anywhere; }
 .value.compact { font-size: 17px; line-height: 1.35; }
 .badge {
-  display: inline-flex;
-  align-items: center;
-  min-height: 24px;
-  padding: 2px 8px;
-  border-radius: 999px;
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
   font-weight: 650;
   font-size: 13px;
+  white-space: nowrap;
 }
 .good { color: var(--good); background: var(--good-bg); }
 .warn { color: var(--warn); background: var(--warn-bg); }
 .bad { color: var(--bad); background: var(--bad-bg); }
 .neutral { color: var(--neutral); background: var(--neutral-bg); }
-.dryrun {
-  display: inline-flex;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: #dbeafe;
-  color: #1e40af;
-  font-weight: 700;
-}
-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
 th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { color: var(--muted); font-size: 12px; text-transform: uppercase; }
+th { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.table-scroll { overflow-x: auto; margin: 0 -4px; padding: 0 4px; }
+.table-scroll:focus-visible { outline: 2px solid #0969da; outline-offset: 3px; }
+.sample td { white-space: nowrap; }
+.sample td:last-child { white-space: normal; }
+.sample .process { max-width: 24rem; overflow-wrap: break-word; white-space: normal; }
+.scenario-results th:first-child { min-width: 9rem; }
+.scenario-results th:last-child { min-width: 16rem; }
+.facts { display: flex; flex-wrap: wrap; column-gap: 32px; row-gap: 12px; margin: 0 0 12px; }
+.facts dt { color: var(--muted); font-size: 13px; }
+.facts dd { margin: 2px 0 0; font-size: 15px; font-weight: 600; }
+details { margin-top: 12px; }
+summary { color: #155096; cursor: pointer; }
+details[open] summary { margin-bottom: 8px; }
 .missing {
   padding: 12px;
   border-radius: 6px;
@@ -672,34 +597,37 @@ th { color: var(--muted); font-size: 12px; text-transform: uppercase; }
 .empty { color: var(--muted); }
 "@)
 $html.Add("</style>")
+$html.Add("<style>header,main,.section{min-width:0;max-width:100%}.meta span,.value,.note{overflow-wrap:break-word}@media(max-width:600px){header,main,.section{padding:16px}h1{font-size:23px}}</style>")
 $html.Add("</head>")
 $html.Add("<body>")
 $html.Add("<header>")
-$html.Add("<h1>RansomwareDefense Measurement Dashboard</h1>")
+$html.Add("<h1>$(HtmlEncode $MeasurementName)</h1>")
+if ($runMetadata.reconstructed_from_existing_logs) {
+    $html.Add('<div class="meta">Újraértékelés a mérés eredeti naplóiból</div>')
+}
+if ($runMetadata.mode -ne "holdout_evaluation") {
 $html.Add("<div class=""meta"">")
-$html.Add("<span>Generated at: $(HtmlEncode $generatedAt)</span>")
-$html.Add("<span>Source measurement: $(HtmlEncode $MeasurementId)</span>")
-$html.Add("<span>Measurement: $(HtmlEncode $MeasurementName)</span>")
-$html.Add("<span>Measurement type: $(HtmlEncode $MeasurementType)</span>")
-$html.Add("<span>Measurement ID: $(HtmlEncode $MeasurementId)</span>")
-$html.Add("<span>Measurement status: $(HtmlEncode $measurementStatus)</span>")
-$html.Add("<span>Active profile: $(HtmlEncode $activeProfile)</span>")
-$html.Add("<span class=""dryrun"">DryRun: $(HtmlEncode $dryRun)</span>")
+$html.Add("<span>$(HtmlEncode $activeProfile)</span>")
+if ($dryRun -eq $true) { $html.Add("<span>· Dry run</span>") }
 $html.Add("</div>")
+}
 $html.Add("<div class=""meta secondary"">")
 $html.Add("<span>Export source: $(HtmlEncode $exportSourceRelative)</span>")
-$html.Add("<span>Raw source directory: $(HtmlEncode $rawSourceDirectory)</span>")
-$html.Add("<span>Created at: $(HtmlEncode $measurementCreatedAt)</span>")
-$html.Add("<span>Started at: $(HtmlEncode $measurementStartedAt)</span>")
-$html.Add("<span>Finished at: $(HtmlEncode $measurementFinishedAt)</span>")
-$html.Add("<span>Duration: $(HtmlEncode $measurementDuration)</span>")
-$html.Add("<span>File activity ML model included: $(HtmlEncode $containsFileActivityMlMetrics)</span>")
+$html.Add("<span>$(HtmlEncode $measurementStartedAt) – $(HtmlEncode $measurementFinishedAt)</span>")
+if ($measurementDuration -ne "unknown") { $html.Add("<span>($(HtmlEncode $measurementDuration))</span>") }
 $html.Add("</div>")
+$qualityLabel = if ($exportQuality.status -eq "complete") { "Teljes" } elseif ($exportQuality.status -eq "incomplete") { "Hiányos" } else { "Nem igazolt" }
+if ($runMetadata.mode -eq "holdout_evaluation") {
+    $html.Add("<div class=""meta secondary"">Offline értékelés · $(HtmlEncode $runMetadata.holdout_source)</div>")
+} elseif ($exportQuality.status -eq "complete" -and -not $exportQuality.reasons.Count) {
+    $html.Add('<div class="meta secondary">Adatgyűjtés teljessége: Teljes</div>')
+}
 $html.Add("</header>")
 $html.Add("<main>")
-
-if ($mixedDataWarning) {
-    $html.Add("<section class=""section""><div class=""notice"">Warning: The current logs appear to contain mixed results from multiple measurement types. DemoSafe and ControlledTerminationDemo should be exported separately for thesis use.</div></section>")
+if ($exportQuality.status -ne "complete" -or $exportQuality.reasons.Count) {
+    $html.Add("<section class=""section""><h2>Adatgyűjtés teljessége: $(HtmlEncode $qualityLabel)</h2>")
+    foreach ($reason in $exportQuality.reasons) { $html.Add("<p class=""note"">$(HtmlEncode $reason)</p>") }
+    $html.Add("</section>")
 }
 
 if ($missingReports.Count -gt 0) {
@@ -710,292 +638,146 @@ if ($missingReports.Count -gt 0) {
     $html.Add("</section>")
 }
 
-$html.Add("<section class=""section""><h2>System Health</h2>")
-if ($health) {
-    $html.Add("<p class=""note"">Snapshot note: this section shows the last recorded health check from health_status.json, not a live status.</p>")
-    if ([string]::Equals([string]$activeProfile, "ControlledTerminationDemo", [System.StringComparison]::OrdinalIgnoreCase)) {
-        $html.Add("<div class=""notice"">ControlledTerminationDemo may terminate only the SafeWorker test process.</div>")
+if ($testReport -and $testReport.scenario_results) {
+    $html.Add('<section class="section"><h2>Test Summary</h2>')
+    Add-ReportMetrics ([ordered]@{
+        'Test cases' = @($testReport.scenario_results).Count
+        'Passed' = $testReport.passed_scenarios
+        'Partial' = @($testReport.scenario_results | Where-Object evaluation_status -eq 'partial_pass').Count
+        'Failed' = $testReport.failed_scenarios
+        'Inconclusive' = if ($inconclusiveCount) { $inconclusiveCount }
+    })
+    $html.Add('<table class="scenario-results"><thead><tr><th>Scenario</th><th>Result</th><th>Allow</th><th>Warn</th><th>Block</th><th>Explanation</th></tr></thead><tbody>')
+    foreach ($scenario in $testReport.scenario_results) {
+        $html.Add("<tr><td>$(HtmlEncode $scenario.scenario)</td><td>$(Badge $scenario.evaluation_status)</td><td>$(HtmlEncode (Format-Value $scenario.allow_count))</td><td>$(HtmlEncode (Format-Value $scenario.warn_count))</td><td>$(HtmlEncode (Format-Value $scenario.block_count))</td><td>$(HtmlEncode $scenario.evaluation_reason)</td></tr>")
     }
+    $html.Add('</tbody></table>')
+    if ($dryRun -eq $true) {
+        $html.Add('<p class="note">Block decisions in this dry run represent proposed actions.</p>')
+    }
+    $html.Add('</section>')
+}
 
-    if (-not $healthDataFresh) {
-        $html.Add("<div class=""notice"">Health data may be stale. The dashboard shows the last recorded health check, not a live status.</div>")
+$readinessStatus = Get-OptionalProperty $sysmonReadinessReport 'readiness_status'
+$readinessObservedCodes = @($sysmonReadinessReport.observed_silrad_event_codes) -join ', '
+if ($sysmonCoverageReport -or $sysmonReadinessReport -or ($health -and $health.overall_status -ne 'healthy')) {
+    $html.Add('<section class="section"><h2>Sysmon Event Coverage</h2>')
+    Add-ReportMetrics ([ordered]@{
+        'Readiness' = $readinessStatus
+        'Events received by agent' = $sysmonCoverageReport.total_sysmon_events_seen
+        'Events in test directory' = $sysmonCoverageReport.test_directory_event_count
+        'File events' = $sysmonCoverageReport.file_related_event_count
+    })
+    if ($sysmonReadinessReport.log_error) {
+        $html.Add("<p class=""note"">$(HtmlEncode $sysmonReadinessReport.log_error)</p>")
     }
-    if ([string]::Equals([string]$health.overall_status, "unhealthy", [System.StringComparison]::OrdinalIgnoreCase) -and
-        $controlledEncryptionPrevention -and $controlledEncryptionPrevention.prevention_successful) {
-        if ($runMetadata -and (Get-ObjectValue $runMetadata "agent_stopped_by_script") -eq $true) {
-            $html.Add("<div class=""notice"">Health snapshot after measurement may be unavailable because the measurement runner stopped the Agent successfully.</div>")
-        } else {
-            $html.Add("<div class=""notice"">Health snapshot after measurement is unhealthy, but the controlled prevention measurement completed successfully; health warnings are reported separately.</div>")
+    if ($sysmonCoverageReport.file_event_coverage_warning -and $sysmonCoverageReport.warning_text) {
+        $html.Add("<p class=""note"">$(HtmlEncode $sysmonCoverageReport.warning_text)</p>")
+    }
+    if ($health -and $health.overall_status -ne 'healthy') {
+        foreach ($warning in @($health.warnings | Where-Object { $_ })) {
+            $html.Add("<p class=""note"">$(HtmlEncode $warning)</p>")
         }
     }
+    $html.Add('</section>')
+}
 
-    $html.Add("<div class=""grid"">")
-    $html.Add("<div class=""metric""><div class=""label"">Overall status</div><div class=""value"">$(Badge $health.overall_status)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Active profile</div><div class=""value"">$(HtmlEncode $health.active_profile)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">DryRun</div><div class=""value"">$(Badge $health.dry_run)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Health check time</div><div class=""value compact"">$(HtmlEncode (Format-Value $healthTimestampDisplay))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Age (seconds)</div><div class=""value"">$(HtmlEncode (Format-Value $healthStatusAgeSeconds))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Python API</div><div class=""value"">$(Badge $health.python_api_available)</div><div class=""note"">last checked: $(HtmlEncode (Format-Value $healthTimestampDisplay))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Sysmon log</div><div class=""value"">$(Badge $health.sysmon_log_available)</div><div class=""note"">last checked: $(HtmlEncode (Format-Value $healthTimestampDisplay))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Response engine</div><div class=""value"">$(Badge $health.response_engine_enabled)</div><div class=""note"">last checked: $(HtmlEncode (Format-Value $healthTimestampDisplay))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Feature columns</div><div class=""value"">$(HtmlEncode $health.feature_column_count)</div></div>")
-    $html.Add("</div>")
-    $warnings = @($health.warnings)
-    if ($warnings.Count -gt 0) {
-        $html.Add("<ul class=""warnings"">")
-        foreach ($warning in $warnings) {
-            $html.Add("<li>$(HtmlEncode $warning)</li>")
+if ($silradDecisionReport) {
+    $html.Add('<section class="section"><h2>Primary Detection Model</h2>')
+    $modelName = Get-SilradReportModelName $silradDecisionReport
+    $mode = switch ($silradDecisionReport.decision_mode) {
+        'ReportingOnly' { 'Reporting only' }
+        'MlAdvisory' { 'Advisory' }
+        'MlEnforced' { 'Enforced' }
+        default { $silradDecisionReport.decision_mode }
+    }
+    Add-ReportMetrics ([ordered]@{
+        'Model' = $modelName
+        'Features' = $silradDecisionReport.feature_count
+        'Mode' = $mode
+        'Predictions' = $silradDecisionReport.total_ml_decisions
+        'Allow' = $silradDecisionReport.ml_allow_count
+        'Warn' = $silradDecisionReport.ml_warn_count
+        'Block' = $silradDecisionReport.ml_block_count
+        'Highest score' = if ($silradDecisionReport.total_ml_decisions -gt 0) { $silradDecisionReport.max_ml_probability }
+    })
+    if ($silradDecisionReport.silrad_using_mock_model -eq $true) {
+        $html.Add('<p class="note">Mock model used for this measurement.</p>')
+    }
+    if ($silradDecisionReport.total_ml_decisions -gt 0) {
+        $thresholds = @(
+            if ($null -ne $silradDecisionReport.warn_threshold) { "warn $(Format-Value $silradDecisionReport.warn_threshold)" }
+            if ($null -ne $silradDecisionReport.block_threshold) { "block $(Format-Value $silradDecisionReport.block_threshold)" }
+        )
+        if ($thresholds.Count) {
+            $html.Add("<p class=""note"">Model thresholds · $(HtmlEncode ($thresholds -join ' · '))</p>")
         }
-        $html.Add("</ul>")
-    }
-} else {
-    $html.Add("<div class=""missing"">No health status report available.</div>")
-}
-$html.Add("</section>")
-
-$html.Add("<section class=""section""><h2>Primary Detection Model</h2>")
-$primaryModelName = if ($silradDecisionReport -and $silradDecisionReport.primary_detection_model) { $silradDecisionReport.primary_detection_model } else { "SILRAD Sysmon ML model" }
-$modelSource = if ($silradDecisionReport -and $silradDecisionReport.model_source) { $silradDecisionReport.model_source } else { "SILRAD dataset" }
-$decisionMode = if ($silradDecisionReport -and $silradDecisionReport.decision_mode) { $silradDecisionReport.decision_mode } else { if ([string]::Equals([string]$activeProfile, "ControlledEncryptionDemo", [System.StringComparison]::OrdinalIgnoreCase)) { "MlAdvisory" } else { "ReportingOnly" } }
-$totalSilradMlDecisions = [int](Get-OptionalProperty $silradDecisionReport "total_ml_decisions" 0)
-$silradReportModelLoaded = Get-OptionalProperty $silradDecisionReport "silrad_model_loaded" $null
-$restStatus = if ($silradDecisionReport -and $silradDecisionReport.rest_api_status) { $silradDecisionReport.rest_api_status } elseif ($totalSilradMlDecisions -gt 0 -and $silradReportModelLoaded -eq $true) { "available" } elseif ($health -and $health.python_api_available) { "available" } else { "degraded" }
-$featureCount = if ($silradDecisionReport -and $null -ne $silradDecisionReport.feature_count -and [int]$silradDecisionReport.feature_count -gt 0) { $silradDecisionReport.feature_count } elseif ($health -and $null -ne $health.feature_column_count) { $health.feature_column_count } else { "unknown" }
-$predictionsRecorded = if ($totalSilradMlDecisions -gt 0) { $true } elseif ($silradDecisionReport -and $null -ne $silradDecisionReport.predictions_recorded) { $silradDecisionReport.predictions_recorded } else { $false }
-$silradModelLoaded = if ($silradDecisionReport -and $null -ne $silradDecisionReport.silrad_model_loaded -and ([int](Get-OptionalProperty $silradDecisionReport "total_ml_decisions" 0) -gt 0 -or $silradDecisionReport.silrad_model_loaded -eq $true)) { $silradDecisionReport.silrad_model_loaded } elseif ($health -and $health.python_api_available) { $true } else { "unknown" }
-$silradUsingMock = if ($silradDecisionReport -and $null -ne $silradDecisionReport.silrad_using_mock_model -and [int](Get-OptionalProperty $silradDecisionReport "total_ml_decisions" 0) -gt 0) { $silradDecisionReport.silrad_using_mock_model } elseif ($health -and [string]::Equals([string]$health.model_mode, "REST", [System.StringComparison]::OrdinalIgnoreCase)) { $false } else { "unknown" }
-$warnThreshold = if ($silradDecisionReport -and $null -ne $silradDecisionReport.warn_threshold) { $silradDecisionReport.warn_threshold } else { 0.4 }
-$blockThreshold = if ($silradDecisionReport -and $null -ne $silradDecisionReport.block_threshold) { $silradDecisionReport.block_threshold } else { 0.6 }
-$eventCodeCountsDisplay = if ($sysmonCoverageReport -and $sysmonCoverageReport.event_code_counts) {
-    $sysmonCoverageReport.event_code_counts | ConvertTo-Json -Compress
-} else {
-    "n/a"
-}
-$scoredEventCodesDisplay = if ($sysmonCoverageReport -and $sysmonCoverageReport.configured_scored_event_codes) {
-    (@($sysmonCoverageReport.configured_scored_event_codes) -join ", ")
-} else {
-    "1, 7, 10, 11, 12, 13, 17, 22, 23, 25"
-}
-$observedEventCodesDisplay = if ($sysmonCoverageReport -and $sysmonCoverageReport.observed_event_code_counts) {
-    $sysmonCoverageReport.observed_event_code_counts | ConvertTo-Json -Compress
-} elseif ($sysmonCoverageReport -and $sysmonCoverageReport.event_code_counts) {
-    $sysmonCoverageReport.event_code_counts | ConvertTo-Json -Compress
-} else {
-    "n/a"
-}
-$configuredButNotObservedCodesDisplay = if ($silradDecisionReport -and $silradDecisionReport.configured_but_not_observed_event_codes) {
-    @($silradDecisionReport.configured_but_not_observed_event_codes) -join ", "
-} elseif ($sysmonCoverageReport -and $sysmonCoverageReport.configured_but_not_observed_event_codes) {
-    @($sysmonCoverageReport.configured_but_not_observed_event_codes) -join ", "
-} elseif ($sysmonReadinessReport -and $sysmonReadinessReport.configured_but_not_observed_event_codes) {
-    @($sysmonReadinessReport.configured_but_not_observed_event_codes) -join ", "
-} else {
-    "n/a"
-}
-$safetyExcludedEventCodesDisplay = if ($sysmonReadinessReport -and $sysmonReadinessReport.safety_excluded_from_simulator_event_codes) {
-    @($sysmonReadinessReport.safety_excluded_from_simulator_event_codes) -join ", "
-} else {
-    "25"
-}
-$maxProbabilityByEventCategoryDisplay = if ($silradDecisionReport) {
-    "file=$(Format-Value $silradDecisionReport.file_related_max_probability), registry=$(Format-Value $silradDecisionReport.registry_related_max_probability), overall=$(Format-Value $silradDecisionReport.max_ml_probability)"
-} else {
-    "n/a"
-}
-$offlineVerificationLabel = if ($silradVerificationReport -and $silradVerificationReport.model_loaded -eq $true) { "passed" } else { "not available" }
-$readinessStatus = if ($sysmonReadinessReport -and $sysmonReadinessReport.readiness_status) { $sysmonReadinessReport.readiness_status } else { "n/a" }
-$readinessObservedCodes = if ($sysmonReadinessReport -and $sysmonReadinessReport.observed_silrad_event_codes) { @($sysmonReadinessReport.observed_silrad_event_codes) -join ", " } else { "n/a" }
-$readinessConfiguredButNotObservedCodes = if ($sysmonReadinessReport -and $sysmonReadinessReport.configured_but_not_observed_event_codes) {
-    @($sysmonReadinessReport.configured_but_not_observed_event_codes) -join ", "
-} elseif ($sysmonReadinessReport -and $sysmonReadinessReport.missing_silrad_event_codes) {
-    @($sysmonReadinessReport.missing_silrad_event_codes) -join ", "
-} else {
-    "n/a"
-}
-$limitedToProcessCreate = $false
-if ($sysmonReadinessReport -and $sysmonReadinessReport.observed_silrad_event_codes) {
-    $observedReadinessCodes = @($sysmonReadinessReport.observed_silrad_event_codes | ForEach-Object { [string]$_ })
-    $limitedToProcessCreate = $observedReadinessCodes.Count -eq 1 -and $observedReadinessCodes[0] -eq "1"
-} elseif ($sysmonCoverageReport -and $sysmonCoverageReport.observed_event_code_counts) {
-    $observedNames = @($sysmonCoverageReport.observed_event_code_counts.PSObject.Properties.Name)
-    $limitedToProcessCreate = $observedNames.Count -eq 1 -and $observedNames[0] -eq "1"
-}
-$html.Add("<div class=""grid"">")
-$html.Add("<div class=""metric""><div class=""label"">Primary model</div><div class=""value compact"">$(HtmlEncode $primaryModelName)</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Model source</div><div class=""value compact"">$(HtmlEncode $modelSource)</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Decision mode</div><div class=""value"">$(Badge $decisionMode)</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">REST API status</div><div class=""value"">$(Badge $restStatus)</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">SILRAD model loaded</div><div class=""value"">$(Badge $silradModelLoaded)</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Using mock model</div><div class=""value"">$(Badge $silradUsingMock)</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Feature count</div><div class=""value"">$(HtmlEncode (Format-Value $featureCount))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Predictions recorded</div><div class=""value"">$(Badge $predictionsRecorded)</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Total SILRAD ML decisions</div><div class=""value"">$(HtmlEncode (Format-Value $totalSilradMlDecisions))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Process/window aggregate decisions</div><div class=""value"">$(HtmlEncode (Format-Value $silradProcessWindowReport.total_windows))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">ML allow / warn / block</div><div class=""value compact"">$(HtmlEncode (Format-Value $silradDecisionReport.ml_allow_count)) / $(HtmlEncode (Format-Value $silradDecisionReport.ml_warn_count)) / $(HtmlEncode (Format-Value $silradDecisionReport.ml_block_count))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Max ML probability</div><div class=""value"">$(HtmlEncode (Format-Value $silradDecisionReport.max_ml_probability))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Sysmon SILRAD readiness</div><div class=""value"">$(Badge $readinessStatus)</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">File-related Sysmon events observed</div><div class=""value"">$(Badge ($sysmonCoverageReport.file_related_event_count -gt 0 -or $safeWorkerFeatureGapReport.file_related_sysmon_events_observed -eq $true))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Registry-related Sysmon events observed</div><div class=""value"">$(Badge ($sysmonCoverageReport.registry_related_event_count -gt 0))</div></div>")
-$html.Add("</div>")
-if ($limitedToProcessCreate) {
-    $html.Add("<div class=""notice warning"">SILRAD runtime detection is limited because only process creation events were observed. File-related Sysmon events are missing.</div>")
-} elseif ($sysmonReadinessReport -and [string]::Equals([string]$sysmonReadinessReport.readiness_status, "partial", [System.StringComparison]::OrdinalIgnoreCase)) {
-    $html.Add("<div class=""notice warning"">SILRAD runtime detection is limited because file-related Sysmon events are missing.</div>")
-} elseif ($sysmonReadinessReport -and [string]::Equals([string]$sysmonReadinessReport.readiness_status, "ready", [System.StringComparison]::OrdinalIgnoreCase)) {
-    $html.Add("<div class=""notice"">SILRAD runtime event coverage is ready for ML-based runtime validation.</div>")
-}
-if ($silradDecisionReport -and @($silradDecisionReport.latest_decisions).Count -gt 0) {
-    $html.Add("<table><thead><tr><th>Timestamp</th><th>Event</th><th>Image</th><th>ML</th><th>Probability</th><th>Final</th><th>Final source</th></tr></thead><tbody>")
-    foreach ($item in @($silradDecisionReport.latest_decisions | Select-Object -First 10)) {
-        $html.Add("<tr><td>$(HtmlEncode (Format-HumanLocalDateTime $item.timestamp))</td><td>$(HtmlEncode (Format-Value $item.event_code))</td><td>$(HtmlEncode (Format-Value $item.image))</td><td>$(Badge $item.ml_decision)</td><td>$(HtmlEncode (Format-Value $item.ml_probability))</td><td>$(Badge $item.final_decision)</td><td>$(HtmlEncode (Format-Value $item.final_decision_source))</td></tr>")
-    }
-    $html.Add("</tbody></table>")
-} else {
-    if ($silradDecisionReport -and $silradDecisionReport.silrad_model_loaded -eq $true) {
-        $html.Add("<p class=""empty"">No SILRAD decision events were persisted.</p>")
+    } elseif ($silradDecisionReport.min_events) {
+        $html.Add("<p class=""note"">Inconclusive. No scored windows. Each process needs at least $(HtmlEncode $silradDecisionReport.min_events) events.</p>")
     } else {
-        $html.Add("<p class=""empty"">No SILRAD Sysmon ML decisions recorded yet.</p>")
+        $html.Add('<p class="note">No model predictions recorded.</p>')
     }
-}
-$html.Add("</section>")
-
-$html.Add("<section class=""section""><h2>Sysmon Event Coverage</h2>")
-$html.Add("<div class=""grid"">")
-$html.Add("<div class=""metric""><div class=""label"">Configured scored event codes</div><div class=""value compact"">$(HtmlEncode $scoredEventCodesDisplay)</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Observed event codes</div><div class=""value compact"">$(HtmlEncode $observedEventCodesDisplay)</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Configured but not observed event codes</div><div class=""value compact"">$(HtmlEncode $configuredButNotObservedCodesDisplay)</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Safety-excluded simulator event codes</div><div class=""value compact"">$(HtmlEncode $safetyExcludedEventCodesDisplay)</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">File-related events observed</div><div class=""value"">$(Badge ($sysmonCoverageReport.file_related_event_count -gt 0 -or $safeWorkerFeatureGapReport.file_related_sysmon_events_observed -eq $true))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Registry-related events observed</div><div class=""value"">$(Badge ($sysmonCoverageReport.registry_related_event_count -gt 0 -or $sysmonReadinessReport.registry_related_events_observed -eq $true))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Process access events observed</div><div class=""value"">$(Badge ($sysmonCoverageReport.process_access_event_count -gt 0 -or $sysmonReadinessReport.process_access_events_observed -eq $true))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Image load events observed</div><div class=""value"">$(Badge ($sysmonCoverageReport.image_load_event_count -gt 0 -or $sysmonReadinessReport.image_load_events_observed -eq $true))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">DNS events observed</div><div class=""value"">$(Badge ($sysmonCoverageReport.dns_event_count -gt 0 -or $sysmonReadinessReport.dns_events_observed -eq $true))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Pipe events observed</div><div class=""value"">$(Badge ($observedEventCodesDisplay -match '""17""|\b17\b'))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Process tampering observed</div><div class=""value"">$(Badge ($observedEventCodesDisplay -match '""25""|\b25\b'))</div></div>")
-$html.Add("</div>")
-$html.Add("<p class=""note"">Event ID 25 Process Tampering is intentionally safety-excluded from simulator generation, but the Agent is configured to score it if Sysmon observes it.</p>")
-$html.Add("</section>")
-
-$html.Add("<section class=""section""><h2>SILRAD Process Window Aggregation</h2>")
-if ($silradProcessWindowReport) {
-    $html.Add("<div class=""grid"">")
-    $html.Add("<div class=""metric""><div class=""label"">Aggregation enabled</div><div class=""value"">$(Badge $silradProcessWindowReport.aggregation_enabled)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Enforcement enabled</div><div class=""value"">$(Badge $silradProcessWindowReport.enforcement_enabled)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Window seconds</div><div class=""value"">$(HtmlEncode (Format-Value $silradProcessWindowReport.window_seconds))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Evaluation interval ms</div><div class=""value"">$(HtmlEncode (Format-Value $silradProcessWindowReport.evaluation_interval_ms))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Early block enabled</div><div class=""value"">$(Badge $silradProcessWindowReport.early_block_enabled)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Min file events for early block</div><div class=""value"">$(HtmlEncode (Format-Value $silradProcessWindowReport.min_file_events_for_early_block))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Total windows</div><div class=""value"">$(HtmlEncode (Format-Value $silradProcessWindowReport.total_windows))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Allow / warn / block windows</div><div class=""value compact"">$(HtmlEncode (Format-Value $silradProcessWindowReport.allow_windows)) / $(HtmlEncode (Format-Value $silradProcessWindowReport.warn_windows)) / $(HtmlEncode (Format-Value $silradProcessWindowReport.block_windows))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Aggregate block observed</div><div class=""value"">$(Badge $silradProcessWindowReport.aggregate_block_observed)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Aggregate block timing</div><div class=""value compact"">$(HtmlEncode (Format-Value $silradProcessWindowReport.aggregate_block_timing))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Immediate enforcement enabled</div><div class=""value"">$(Badge $silradProcessWindowReport.immediate_enforcement_enabled)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Immediate action attempted</div><div class=""value"">$(Badge ($silradProcessWindowReport.immediate_enforcement_action_count -gt 0))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Immediate action successful</div><div class=""value"">$(Badge ($silradProcessWindowReport.immediate_enforcement_success_count -gt 0))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Immediate response latency ms</div><div class=""value compact"">$(HtmlEncode (Format-Value $silradProcessWindowReport.immediate_response_latency_ms))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Duplicate suppressions</div><div class=""value"">$(HtmlEncode (Format-Value $silradProcessWindowReport.duplicate_enforcement_suppressed_count))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Enforcement path</div><div class=""value compact"">$(HtmlEncode (Format-Value $silradProcessWindowReport.enforcement_path))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Enforcement actions</div><div class=""value"">$(HtmlEncode (Format-Value $silradProcessWindowReport.enforcement_action_count))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Enforcement successful</div><div class=""value"">$(HtmlEncode (Format-Value $silradProcessWindowReport.enforcement_success_count))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Early block count</div><div class=""value"">$(HtmlEncode (Format-Value $silradProcessWindowReport.early_block_count))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Max aggregate score</div><div class=""value"">$(HtmlEncode (Format-Value $silradProcessWindowReport.max_aggregate_score))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">First early block</div><div class=""value compact"">$(HtmlEncode (Format-HumanLocalDateTime $silradProcessWindowReport.first_early_block_at))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">First aggregate block time</div><div class=""value compact"">$(HtmlEncode (Format-HumanLocalDateTime $silradProcessWindowReport.first_aggregate_block_at))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">First aggregate block process</div><div class=""value compact"">$(HtmlEncode (Format-Value $silradProcessWindowReport.first_block_process_name)) ($(HtmlEncode (Format-Value $silradProcessWindowReport.first_block_process_id)))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">First enforced block process</div><div class=""value compact"">$(HtmlEncode (Format-Value $silradProcessWindowReport.first_enforced_process_name))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Worker still running at block</div><div class=""value"">$(Badge $silradProcessWindowReport.worker_still_running_at_block)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Enforcement latency ms</div><div class=""value compact"">$(HtmlEncode (Format-Value $silradProcessWindowReport.enforcement_latency_ms))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Final decision source</div><div class=""value compact"">$(HtmlEncode (Format-Value $silradProcessWindowReport.final_decision_source))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Files encrypted before first aggregate block</div><div class=""value"">$(HtmlEncode (Format-Value $silradProcessWindowReport.files_encrypted_before_first_aggregate_block))</div></div>")
-    $html.Add("</div>")
-    if ([string]::Equals([string]$silradProcessWindowReport.aggregate_block_timing, "late_after_worker_exit", [System.StringComparison]::OrdinalIgnoreCase)) {
-        $html.Add("<p class=""note"">Aggregate block was observed only after the worker had already exited; this is a detection signal but not successful prevention.</p>")
-    } elseif ($silradProcessWindowReport.enforcement_success_count -gt 0) {
-        $html.Add("<p class=""note"">Aggregate enforcement successfully interrupted the workload.</p>")
-    }
-    $topWindows = @($silradProcessWindowReport.top_windows)
-    if ($topWindows.Count -gt 0) {
-        $html.Add("<table><thead><tr><th>Process</th><th>PID</th><th>Window start</th><th>Events</th><th>Create</th><th>Delete</th><th>Unique targets</th><th>Event probability</th><th>Aggregate score</th><th>Decision</th><th>Early</th><th>Worker running</th><th>Enforced</th><th>Result</th><th>Reason</th></tr></thead><tbody>")
-        foreach ($item in $topWindows | Select-Object -First 10) {
-            $reason = if ($item.denied_reason) { $item.denied_reason } else { $item.aggregate_reason }
-            $html.Add("<tr><td>$(HtmlEncode (Format-Value $item.process_name))</td><td>$(HtmlEncode (Format-Value $item.process_id))</td><td>$(HtmlEncode (Format-HumanLocalDateTime $item.window_start))</td><td>$(HtmlEncode (Format-Value $item.total_event_count))</td><td>$(HtmlEncode (Format-Value $item.file_create_count))</td><td>$(HtmlEncode (Format-Value $item.file_delete_count))</td><td>$(HtmlEncode (Format-Value $item.unique_target_object_count))</td><td>$(HtmlEncode (Format-Value $item.max_silrad_probability))</td><td>$(HtmlEncode (Format-Value $item.silrad_aggregate_score))</td><td>$(Badge $item.aggregate_decision)</td><td>$(Badge $item.early_block_triggered)</td><td>$(Badge $item.worker_running_when_decided)</td><td>$(Badge $item.enforcement_successful)</td><td>$(HtmlEncode (Format-Value $item.enforcement_result))</td><td>$(HtmlEncode (Format-Value $reason))</td></tr>")
+    $latest = @($silradDecisionReport.latest_decisions | Where-Object { $_ } | Sort-Object timestamp -Descending | Select-Object -First 10)
+    if ($latest.Count) {
+        $html.Add("<details><summary>Recent model decisions ($($latest.Count))</summary>")
+        $html.Add('<table class="sample"><thead><tr><th>Time</th><th>Event ID</th><th>Process</th><th>Model</th><th>Score</th><th>Final</th><th>Decision source</th></tr></thead><tbody>')
+        foreach ($item in $latest) {
+            $decisionSource = switch ($item.final_decision_source) {
+                'HEURISTIC_BASELINE' { 'Heuristic' }
+                'FILE_ACTIVITY_HEURISTIC' { 'File activity heuristic' }
+                'SILRAD_ML_MODEL' { 'SILRAD model' }
+                'SILRAD_PROCESS_EVENT_MODEL' { 'SILRAD v2' }
+                default { ([string]$item.final_decision_source).Replace('_', ' ') }
+            }
+            $html.Add("<tr><td>$(HtmlEncode (Format-ReportTime $item.timestamp))</td><td>$(HtmlEncode (Format-Value $item.event_code))</td><td class=""process"">$(HtmlEncode (Format-ProcessName $item.image))</td><td>$(Badge $item.ml_decision)</td><td>$(HtmlEncode (Format-Value $item.ml_probability))</td><td>$(Badge $item.final_decision)</td><td>$(HtmlEncode $decisionSource)</td></tr>")
         }
-        $html.Add("</tbody></table>")
-    } else {
-        $html.Add("<p class=""empty"">No process/window aggregate rows recorded yet.</p>")
+        $html.Add('</tbody></table></details>')
     }
-} else {
-    $html.Add("<p class=""empty"">No silrad_process_window_report.json found.</p>")
+    $html.Add('</section>')
 }
-$html.Add("</section>")
 
-$html.Add("<section class=""section""><h2>Heuristic Baseline Comparison</h2>")
-$html.Add("<div class=""grid"">")
-$html.Add("<div class=""metric""><div class=""label"">Heuristic decisions</div><div class=""value"">$(HtmlEncode (Format-Value $fileActivityComparison.total_file_activity_decisions))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Agreement</div><div class=""value"">$(HtmlEncode (Format-Value $silradDecisionReport.heuristic_agreement_count))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Disagreement</div><div class=""value"">$(HtmlEncode (Format-Value $silradDecisionReport.heuristic_disagreement_count))</div></div>")
-$html.Add("<div class=""metric""><div class=""label"">Baseline role</div><div class=""value compact"">comparison only / safety guard</div></div>")
-$html.Add("</div>")
-$html.Add("</section>")
-
-$html.Add("<section class=""section""><h2>Test Summary</h2>")
-if ($testReport) {
-    $html.Add("<div class=""grid"">")
-    $html.Add("<div class=""metric""><div class=""label"">Total scenarios</div><div class=""value"">$(HtmlEncode $testReport.total_scenarios)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Passed scenarios</div><div class=""value"">$(Badge $testReport.passed_scenarios)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Partial scenarios</div><div class=""value"">$(Badge (Get-OptionalProperty $testReport 'partial_scenarios' 0))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Failed scenarios</div><div class=""value"">$(Badge $testReport.failed_scenarios)</div></div>")
-    $html.Add("</div>")
-    $html.Add("<table><thead><tr><th>Scenario</th><th>Expected</th><th>Event allow</th><th>Event warn</th><th>Event block</th><th>Aggregate allow</th><th>Aggregate warn</th><th>Aggregate block</th><th>Aggregate enforcement</th><th>Final source</th><th>Status</th><th>Reason</th></tr></thead><tbody>")
-    foreach ($scenario in @($testReport.scenario_results)) {
-        $eventAllow = Get-OptionalProperty $scenario "event_level_allow" (Get-OptionalProperty $scenario "allow_count" $null)
-        $eventWarn = Get-OptionalProperty $scenario "event_level_warn" (Get-OptionalProperty $scenario "warn_count" $null)
-        $eventBlock = Get-OptionalProperty $scenario "event_level_block" (Get-OptionalProperty $scenario "block_count" $null)
-        $aggregateAllow = Get-OptionalProperty $scenario "aggregate_allow_windows" $null
-        $aggregateWarn = Get-OptionalProperty $scenario "aggregate_warn_windows" $null
-        $aggregateBlock = Get-OptionalProperty $scenario "aggregate_block_windows" $null
-        $aggregateSuccess = Get-OptionalProperty $scenario "aggregate_enforcement_successful" $null
-        $finalSource = Get-OptionalProperty $scenario "final_decision_source" $null
-        $html.Add("<tr><td>$(HtmlEncode $scenario.scenario)</td><td>$(HtmlEncode $scenario.expected_result)</td><td>$(HtmlEncode (Format-Value $eventAllow))</td><td>$(HtmlEncode (Format-Value $eventWarn))</td><td>$(HtmlEncode (Format-Value $eventBlock))</td><td>$(HtmlEncode (Format-Value $aggregateAllow))</td><td>$(HtmlEncode (Format-Value $aggregateWarn))</td><td>$(HtmlEncode (Format-Value $aggregateBlock))</td><td>$(Badge $aggregateSuccess)</td><td>$(HtmlEncode (Format-Value $finalSource))</td><td>$(Badge $scenario.evaluation_status)</td><td>$(HtmlEncode $scenario.evaluation_reason)</td></tr>")
+if ($silradProcessWindowReport -and ($silradProcessWindowReport.aggregation_enabled -eq $true -or $silradProcessWindowReport.total_windows -gt 0)) {
+    $html.Add('<section class="section"><h2>Process Window Aggregation</h2>')
+    Add-ReportMetrics ([ordered]@{
+        'Windows' = $silradProcessWindowReport.total_windows
+        'Allow' = $silradProcessWindowReport.allow_windows
+        'Warn' = $silradProcessWindowReport.warn_windows
+        'Block' = $silradProcessWindowReport.block_windows
+        'Highest window score' = if ($silradProcessWindowReport.total_windows -gt 0) { $silradProcessWindowReport.max_aggregate_score }
+        'Successful actions' = if ($silradProcessWindowReport.enforcement_enabled) { $silradProcessWindowReport.enforcement_success_count }
+    })
+    if ($silradProcessWindowReport.aggregate_block_timing -eq 'late_after_worker_exit') {
+        $html.Add('<p class="note">The block signal arrived after the test process exited.</p>')
     }
-    $html.Add("</tbody></table>")
-} else {
-    $html.Add((MissingSection "test_evaluation_report.json"))
+    $topWindows = @($silradProcessWindowReport.top_windows |
+        Where-Object { $_.aggregate_decision -in @('warn', 'block') } | Select-Object -First 10)
+    if ($topWindows.Count) {
+        $html.Add("<details><summary>Highest-scoring flagged windows ($($topWindows.Count))</summary>")
+        $html.Add('<table class="sample"><thead><tr><th>Process</th><th>PID</th><th>Start</th><th>Events</th><th>Created</th><th>Deleted</th><th>Score</th><th>Decision</th></tr></thead><tbody>')
+        foreach ($item in $topWindows) {
+            $html.Add("<tr><td class=""process"">$(HtmlEncode (Format-ProcessName $item.process_name))</td><td>$(HtmlEncode (Format-Value $item.process_id))</td><td>$(HtmlEncode (Format-ReportTime $item.window_start))</td><td>$(HtmlEncode (Format-Value $item.total_event_count))</td><td>$(HtmlEncode (Format-Value $item.file_create_count))</td><td>$(HtmlEncode (Format-Value $item.file_delete_count))</td><td>$(HtmlEncode (Format-Value $item.silrad_aggregate_score))</td><td>$(Badge $item.aggregate_decision)</td></tr>")
+        }
+        $html.Add('</tbody></table></details>')
+    }
+    $html.Add('</section>')
 }
-$html.Add("</section>")
 
-$html.Add("<section class=""section""><h2>Controlled Real Encryption</h2>")
 if ($controlledEncryptionRuns.Count -gt 0) {
+    $html.Add('<section class="section"><h2>Controlled Real Encryption</h2>')
     $latestEncryptionRun = $controlledEncryptionRuns[0]
-    $encryptionDecisions = @()
-    if ($detection) {
-        $encryptionDecisions = @(@($detection.blocked_events) + @($detection.warn_events) | Where-Object {
-            $_.reason -like "*encryption-like*" -or
-            ($_.features -and (
-                (Get-OptionalProperty $_.features "encrypted_extension_count" 0) -gt 0 -or
-                (Get-OptionalProperty $_.features "extension_change_count" 0) -gt 0 -or
-                (Get-OptionalProperty $_.features "original_to_encrypted_rename_count" 0) -gt 0
-            ))
-        })
-    }
-    $latestDecision = $encryptionDecisions | Sort-Object timestamp -Descending | Select-Object -First 1
-    $latestFeatures = if ($latestDecision) { $latestDecision.features } else { $null }
-    $html.Add("<div class=""grid"">")
-    $html.Add("<div class=""metric""><div class=""label"">Scenario</div><div class=""value compact"">$(HtmlEncode $latestEncryptionRun.scenario)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Real encryption used</div><div class=""value"">$(Badge $latestEncryptionRun.real_encryption_used)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Restore available</div><div class=""value"">$(Badge $latestEncryptionRun.restore_available)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Safety marker verified</div><div class=""value"">$(Badge $latestEncryptionRun.safety_marker_verified)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Files encrypted</div><div class=""value"">$(HtmlEncode (Format-Value $latestEncryptionRun.files_encrypted))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Encrypted extension count</div><div class=""value"">$(HtmlEncode (Format-Value (Get-OptionalProperty $latestFeatures "encrypted_extension_count" 0)))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Extension change count</div><div class=""value"">$(HtmlEncode (Format-Value (Get-OptionalProperty $latestFeatures "extension_change_count" 0)))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Encryption-like decisions</div><div class=""value"">$(HtmlEncode (Format-Value $encryptionDecisions.Count))</div></div>")
-    $html.Add("</div>")
-    $html.Add("<p class=""note"">encrypted_extension=$(HtmlEncode $latestEncryptionRun.encrypted_extension); key metadata=$(HtmlEncode (Format-Value $latestEncryptionRun.key_metadata_path))</p>")
-} else {
-    $html.Add("<p class=""empty"">No controlled-real-encryption simulator run found.</p>")
+    Add-ReportMetrics ([ordered]@{
+        'Test files encrypted' = $latestEncryptionRun.files_encrypted
+        'Encrypted before first window block' = if ($controlledEncryptionRuns.Count -eq 1 -and $silradProcessWindowReport.block_windows -gt 0) {
+            $silradProcessWindowReport.files_encrypted_before_first_aggregate_block
+        }
+        'Restore available' = if ($null -ne $latestEncryptionRun.restore_available) {
+            if ($latestEncryptionRun.restore_available) { 'Yes' } else { 'No' }
+        }
+    })
+    $html.Add('</section>')
 }
-$html.Add("</section>")
 
+if ($controlledEncryptionPrevention) {
 $html.Add("<section class=""section""><h2>Controlled Real Encryption Prevention</h2>")
 if ($controlledEncryptionPrevention) {
     $html.Add("<div class=""grid"">")
@@ -1047,7 +829,9 @@ if ($controlledEncryptionPrevention) {
     $html.Add("<p class=""empty"">No controlled_encryption_prevention_report.json found.</p>")
 }
 $html.Add("</section>")
+}
 
+if ($isolatedLabEnforcementReport) {
 $html.Add("<section class=""section""><h2>Isolated Lab Enforcement</h2>")
 if ($isolatedLabEnforcementReport) {
     $scopeMode = if ($isolatedLabEnforcementReport.monitoring_scope -and $isolatedLabEnforcementReport.monitoring_scope.Mode) { $isolatedLabEnforcementReport.monitoring_scope.Mode } else { "n/a" }
@@ -1076,7 +860,9 @@ if ($isolatedLabEnforcementReport) {
     $html.Add("<p class=""empty"">No isolated_lab_enforcement_report.json found.</p>")
 }
 $html.Add("</section>")
+}
 
+if ($advancedRansomwareLikeReport) {
 $html.Add("<section class=""section""><h2>Advanced Ransomware-like Simulator</h2>")
 if ($advancedRansomwareLikeReport) {
     $html.Add("<div class=""grid"">")
@@ -1085,7 +871,7 @@ if ($advancedRansomwareLikeReport) {
     $html.Add("<div class=""metric""><div class=""label"">Files encrypted</div><div class=""value"">$(HtmlEncode (Format-Value $advancedRansomwareLikeReport.files_encrypted))</div></div>")
     $html.Add("<div class=""metric""><div class=""label"">Files renamed</div><div class=""value"">$(HtmlEncode (Format-Value $advancedRansomwareLikeReport.files_renamed))</div></div>")
     $html.Add("<div class=""metric""><div class=""label"">Files deleted</div><div class=""value"">$(HtmlEncode (Format-Value $advancedRansomwareLikeReport.files_deleted))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Event-level SILRAD decision count</div><div class=""value"">$(HtmlEncode (Format-Value (Get-OptionalProperty $silradDecisionReport 'total_ml_decisions' $null)))</div></div>")
+    $html.Add("<div class=""metric""><div class=""label"">SafeWorker SILRAD decisions</div><div class=""value"">$(HtmlEncode (Format-Value (Get-OptionalProperty $silradDecisionReport 'total_safeworker_ml_decisions' $null)))</div></div>")
     $html.Add("<div class=""metric""><div class=""label"">Aggregate block observed</div><div class=""value"">$(Badge $advancedRansomwareLikeReport.aggregate_block_observed)</div></div>")
     $html.Add("<div class=""metric""><div class=""label"">Aggregate block timing</div><div class=""value compact"">$(HtmlEncode (Format-Value $advancedRansomwareLikeReport.aggregate_block_timing))</div></div>")
     $html.Add("<div class=""metric""><div class=""label"">Aggregate enforcement success</div><div class=""value"">$(Badge $advancedRansomwareLikeReport.aggregate_block_action_successful)</div></div>")
@@ -1107,7 +893,9 @@ if ($advancedRansomwareLikeReport) {
     $html.Add("<p class=""empty"">No advanced_ransomware_like_report.json found.</p>")
 }
 $html.Add("</section>")
+}
 
+if ($benignBaseline) {
 $html.Add("<section class=""section""><h2>Benign Baseline Summary</h2>")
 if ($benignBaseline) {
     $html.Add("<div class=""grid"">")
@@ -1152,7 +940,9 @@ if ($benignBaseline) {
     $html.Add("<div class=""missing"">Missing report: benign_baseline_report.json</div>")
 }
 $html.Add("</section>")
+}
 
+if ($fileActivitySummarySource) {
 $html.Add("<section class=""section""><h2>Deprecated Local Experiment: File Activity ML</h2>")
 $html.Add("<p class=""note"">Local File Activity ML model was evaluated as an experimental approach, but the current detection path uses the SILRAD Sysmon ML model.</p>")
 if ($fileActivitySummarySource) {
@@ -1231,7 +1021,9 @@ if ($modelDecisionEvents.Count -gt 0) {
     $html.Add("<p class=""empty"">No file activity ML decisions recorded yet.</p>")
 }
 $html.Add("</section>")
+}
 
+if ($fileActivityHoldout) {
 $html.Add("<section class=""section""><h2>File Activity ML Holdout Validation</h2>")
 if ($fileActivityHoldout) {
     $f1Score = if ($null -ne $fileActivityHoldout.f1_score) { $fileActivityHoldout.f1_score } else { $fileActivityHoldout.f1 }
@@ -1260,7 +1052,6 @@ if ($fileActivityHoldout) {
     if ($fileActivityHoldout.possible_holdout_leakage_warning) {
         $html.Add("<div class=""warningbox"">$(HtmlEncode $fileActivityHoldout.possible_holdout_leakage_warning)</div>")
     }
-    $html.Add("<p class=""note"">Holdout file: $(HtmlEncode (Format-Value $fileActivityHoldout.holdout_file))</p>")
 
     $scenarioBreakdown = @($fileActivityHoldout.scenario_breakdown)
     if ($scenarioBreakdown.Count -gt 0) {
@@ -1275,7 +1066,9 @@ if ($fileActivityHoldout) {
     $html.Add("<p class=""empty"">Holdout validation report is not available yet.</p>")
 }
 $html.Add("</section>")
+}
 
+if ($fileActivityComparison.model_available_count -gt 0) {
 $html.Add("<section class=""section""><h2>File Activity ML Comparison</h2>")
 if ($fileActivityComparison) {
     $html.Add("<div class=""grid"">")
@@ -1316,11 +1109,13 @@ if ($fileActivityComparison) {
     }
 }
 $html.Add("</section>")
+}
 
+if ($detection -and -not $testReport -and -not $silradDecisionReport) {
 $html.Add("<section class=""section""><h2>Detection Summary</h2>")
 if ($detection) {
     $html.Add("<div class=""grid"">")
-    $html.Add("<div class=""metric""><div class=""label"">Total decisions</div><div class=""value"">$(HtmlEncode $detection.total_decisions)</div></div>")
+    $html.Add("<div class=""metric""><div class=""label"">Total evaluations (ML + heuristic)</div><div class=""value"">$(HtmlEncode $detection.total_decisions)</div></div>")
     $html.Add("<div class=""metric""><div class=""label"">Allow</div><div class=""value"">$(Badge $detection.allow_count)</div></div>")
     $html.Add("<div class=""metric""><div class=""label"">Warn</div><div class=""value"">$(Badge $detection.warn_count)</div></div>")
     $html.Add("<div class=""metric""><div class=""label"">Block</div><div class=""value"">$(Badge $detection.block_count)</div></div>")
@@ -1331,63 +1126,21 @@ if ($detection) {
     $html.Add((MissingSection "detection_report.json"))
 }
 $html.Add("</section>")
-
-$html.Add("<section class=""section""><h2>Alert Summary</h2>")
-if ($alert) {
-    $html.Add("<div class=""grid"">")
-    $html.Add("<div class=""metric""><div class=""label"">Alert count</div><div class=""value"">$(HtmlEncode $alert.alert_count)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Medium alerts</div><div class=""value"">$(Badge $alert.medium_alert_count)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">High alerts</div><div class=""value"">$(Badge $alert.high_alert_count)</div></div>")
-    $html.Add("</div>")
-    $latestAlerts = @($alert.latest_alerts)
-    if ($latestAlerts.Count -gt 0) {
-        $html.Add("<table><thead><tr><th>Timestamp</th><th>Severity</th><th>Source</th><th>Decision</th><th>Reason</th></tr></thead><tbody>")
-        foreach ($item in $latestAlerts | Select-Object -First 10) {
-            $html.Add("<tr><td>$(HtmlEncode (Format-HumanLocalDateTime $item.timestamp))</td><td>$(Badge $item.severity)</td><td>$(HtmlEncode $item.source)</td><td>$(Badge $item.decision)</td><td>$(HtmlEncode $item.reason)</td></tr>")
-        }
-        $html.Add("</tbody></table>")
-    } else {
-        $html.Add("<p class=""empty"">No latest alerts.</p>")
-    }
-} else {
-    $html.Add((MissingSection "alert_report.json"))
 }
-$html.Add("</section>")
 
-$html.Add("<section class=""section""><h2>Attribution Summary</h2>")
-$hasAttributionSource = $alert -or $controlledTerminationSuccessful
-if ($hasAttributionSource) {
-    $attributedAlerts = if ($alert -and $null -ne $alert.attributed_alerts_count) { [int]$alert.attributed_alerts_count } else { 0 }
-    $unattributedAlerts = if ($alert -and $null -ne $alert.unattributed_alerts_count) { [int]$alert.unattributed_alerts_count } else { 0 }
-    if ($controlledTerminationSuccessful -and $attributedAlerts -lt 1) {
-        $attributedAlerts = 1
-    }
-    $html.Add("<div class=""grid"">")
-    $html.Add("<div class=""metric""><div class=""label"">Attributed alerts</div><div class=""value"">$(HtmlEncode (Format-Value $attributedAlerts))</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Unattributed alerts</div><div class=""value"">$(HtmlEncode (Format-Value $unattributedAlerts))</div></div>")
-    $html.Add("</div>")
-    $latestAttributed = if ($alert) { @($alert.latest_attributed_events) } else { @() }
-    if ($latestAttributed.Count -gt 0) {
-        $html.Add("<table><thead><tr><th>Timestamp</th><th>Decision</th><th>Process</th><th>PID</th><th>Confidence</th><th>Reason</th></tr></thead><tbody>")
-        foreach ($item in $latestAttributed | Select-Object -First 10) {
-            $html.Add("<tr><td>$(HtmlEncode (Format-HumanLocalDateTime $item.timestamp))</td><td>$(Badge $item.decision)</td><td>$(HtmlEncode $item.process_name)</td><td>$(HtmlEncode (Format-Value $item.process_id))</td><td>$(HtmlEncode (Format-Value $item.confidence))</td><td>$(HtmlEncode $item.reason)</td></tr>")
-        }
-        if ($controlledTerminationSuccessful) {
-            $html.Add("<tr><td>$(HtmlEncode (Format-HumanLocalDateTime $controlledTermination.generated_at))</td><td>$(Badge 'block')</td><td>$(HtmlEncode $controlledTermination.worker_process_name)</td><td>$(HtmlEncode (Format-Value $controlledTermination.worker_process_id))</td><td>1.0</td><td>controlled_worker_state / controlled_termination_report</td></tr>")
-        }
-        $html.Add("</tbody></table>")
-    } elseif ($controlledTerminationSuccessful) {
-        $html.Add("<table><thead><tr><th>Timestamp</th><th>Decision</th><th>Process</th><th>PID</th><th>Confidence</th><th>Reason</th></tr></thead><tbody>")
-        $html.Add("<tr><td>$(HtmlEncode (Format-HumanLocalDateTime $controlledTermination.generated_at))</td><td>$(Badge 'block')</td><td>$(HtmlEncode $controlledTermination.worker_process_name)</td><td>$(HtmlEncode (Format-Value $controlledTermination.worker_process_id))</td><td>1.0</td><td>controlled_worker_state / controlled_termination_report</td></tr>")
-        $html.Add("</tbody></table>")
-    } else {
-        $html.Add("<p class=""empty"">No attributed alert events.</p>")
-    }
-} else {
-    $html.Add((MissingSection "alert_report.json"))
+if ($alert -or $response) {
+    $html.Add('<section class="section"><h2>Alerts and Response</h2>')
+    Add-ReportMetrics ([ordered]@{
+        'Alerts' = $alert.alert_count
+        'High-severity alerts' = $alert.high_alert_count
+        'Proposed actions' = $response.dry_run_actions
+        'Real actions' = $response.real_actions
+        'Confirmed terminations' = $response.successful_test_terminations
+    })
+    $html.Add('</section>')
 }
-$html.Add("</section>")
 
+if ($controlledTermination) {
 $html.Add("<section class=""section""><h2>Controlled Termination Summary</h2>")
 if ($controlledTermination) {
     $testPassed = if ($controlledTermination.evaluation_result) {
@@ -1413,28 +1166,7 @@ if ($controlledTermination) {
     }
 }
 $html.Add("</section>")
-
-$html.Add("<section class=""section""><h2>Response Summary</h2>")
-if ($response) {
-    $html.Add("<div class=""grid"">")
-    $html.Add("<div class=""metric""><div class=""label"">Total response actions</div><div class=""value"">$(HtmlEncode $response.total_response_actions)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">DryRun actions</div><div class=""value"">$(Badge $response.dry_run_actions)</div></div>")
-    $html.Add("<div class=""metric""><div class=""label"">Real actions</div><div class=""value"">$(Badge $response.real_actions)</div></div>")
-    $html.Add("</div>")
-    $latestActions = @($response.latest_actions)
-    if ($latestActions.Count -gt 0) {
-        $html.Add("<table><thead><tr><th>Timestamp</th><th>Source</th><th>Planned action</th><th>Reason</th></tr></thead><tbody>")
-        foreach ($item in $latestActions | Select-Object -First 10) {
-            $html.Add("<tr><td>$(HtmlEncode (Format-HumanLocalDateTime $item.timestamp))</td><td>$(HtmlEncode $item.source)</td><td>$(HtmlEncode $item.planned_action)</td><td>$(HtmlEncode $item.reason)</td></tr>")
-        }
-        $html.Add("</tbody></table>")
-    } else {
-        $html.Add("<p class=""empty"">No latest response actions.</p>")
-    }
-} else {
-    $html.Add((MissingSection "response_report.json"))
 }
-$html.Add("</section>")
 
 $html.Add("</main>")
 $html.Add("</body>")
@@ -1445,8 +1177,10 @@ if (-not [string]::IsNullOrWhiteSpace($dashboardDirectory)) {
     New-Item -ItemType Directory -Force -Path $dashboardDirectory | Out-Null
 }
 
-$html | Set-Content -LiteralPath $dashboardPath -Encoding UTF8
-Write-ExportPerformanceReport -LogsDirectory $logsDirectory -MeasurementId $MeasurementId
+# Keep scrollbars at the table, so headings and notes remain in view on phones.
+$document = ($html -join [Environment]::NewLine).Replace('<table', '<div class="table-scroll" tabindex="0" role="region" aria-label="Report table"><table').Replace('</table>', '</table></div>')
+$document | Set-Content -LiteralPath $dashboardPath -Encoding UTF8
+Write-MeasurementExportManifest -Path (Join-Path $dashboardDirectory "export_manifest.json")
 
 if (-not $Quiet) {
     Write-Host "Dashboard exported:"

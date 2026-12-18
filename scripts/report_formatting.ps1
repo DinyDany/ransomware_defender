@@ -1,3 +1,13 @@
+function Get-SilradReportModelName {
+    param($Report)
+    switch ($Report.model_id) {
+        'extra_trees' { return 'SILRAD v2 · Extra Trees' }
+        'hist_gradient' { return 'SILRAD v2 · HistGradientBoosting' }
+        'random_forest' { return 'SILRAD v2 · Random Forest' }
+        default { return $Report.primary_detection_model }
+    }
+}
+
 function Format-HumanLocalDateTime {
     param($Value)
 

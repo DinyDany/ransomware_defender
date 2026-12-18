@@ -1,4 +1,4 @@
-# Ransomware Defense Prototype – fejlesztési terv
+# Zsarolóvírusok elleni védelmi prototípus – fejlesztési terv
 
 ## 1. Projekt célja
 
@@ -6,25 +6,25 @@ A projekt célja egy Windows környezetben futó védelmi prototípus elkészít
 
 A rendszer védelmi és kutatási célú. Nem cél kártevő készítése, terjesztése vagy valódi zsarolóvírusok éles rendszeren történő futtatása. A fejlesztés során kizárólag nyilvános adatkészletek, szimulált viselkedések és izolált tesztkörnyezet használható.
 
-## 2. Technológiai stack
+## 2. Alkalmazott technológiák
 
-### 2.1. Windows agent
+### 2.1. Windows alatt futó agent
 
-- Nyelv: C#
-- Platform: .NET 8 vagy újabb
-- Célrendszer: Windows 10 / Windows 11
-- Feladatok:
-  - új folyamatok figyelése,
+- A fejlesztés nyelve C#.
+- Platformként legalább .NET 8 szükséges.
+- A célrendszer Windows 10 vagy Windows 11.
+- Az agent feladatai
+  - folyamatindítások figyelése,
   - fájlrendszeri aktivitás gyűjtése,
   - események naplózása,
-  - feature-vektor összeállítása,
+  - jellemzővektor összeállítása,
   - modell lekérdezése,
   - riasztás vagy tesztmódban folyamatleállítás.
 
 ### 2.2. Gépi tanulási modul
 
-- Nyelv: Python
-- Könyvtárak:
+- A fejlesztés nyelve Python.
+- A szükséges és választható könyvtárak
   - pandas
   - numpy
   - scikit-learn
@@ -32,7 +32,7 @@ A rendszer védelmi és kutatási célú. Nem cél kártevő készítése, terje
   - skl2onnx vagy onnxmltools
   - matplotlib opcionális kiértékeléshez
 
-A Python modul feladata a datasetek betöltése, előfeldolgozása, a modell tanítása, kiértékelése, majd exportálása olyan formátumba, amelyet a C# alkalmazás használni tud.
+A Python-modul betölti és előfeldolgozza az adatkészleteket, betanítja és kiértékeli a modellt, majd a C#-alkalmazás által használható formátumba exportálja.
 
 ### 2.3. Modell futtatása C# oldalon
 
@@ -42,23 +42,23 @@ Elsődleges megoldásként a Pythonban tanított modell ONNX formátumba export�
 
 ### 3.1. Elsődleges adatforrások
 
-- SILRAD dataset: https://github.com/JamilIsp/SILRAD-dataset/tree/SILRAD-1.0
-- CSU Ransomware Data: https://github.com/CSCRC-SCREED/CSU-Ransomware-Data
+- [SILRAD-adatkészlet](https://github.com/JamilIsp/SILRAD-dataset/tree/SILRAD-1.0)
+- [CSU Ransomware Data](https://github.com/CSCRC-SCREED/CSU-Ransomware-Data)
 
 ### 3.2. További lehetséges adatforrások
 
-- MLRan: https://github.com/faithfulco/mlran
-- RADAR – Realistic Dataset for Advancing Ransomware Detection: https://zenodo.org/records/14564541
-- RansomSet: https://github.com/gabrielolivs/RansomSet
-- DikeDataset: https://github.com/iosifache/DikeDataset
+- [MLRan](https://github.com/faithfulco/mlran)
+- [RADAR – valósághű adatkészlet a zsarolóvírusok észlelésének fejlesztéséhez](https://zenodo.org/records/14564541)
+- [RansomSet](https://github.com/gabrielolivs/RansomSet)
+- [DikeDataset](https://github.com/iosifache/DikeDataset)
 
 Ezeket az adatforrásokat kizárólag kutatási és védelmi célokra szabad használni. Valódi kártevőminták futtatása csak teljesen izolált, hálózatról leválasztott virtuális környezetben történhet, konzulensi vagy intézményi engedéllyel.
 
 ## 4. Fenyegetési modell
 
-A prototípus fő fenyegetési modellje az, hogy a felhasználó letölt és elindít egy fertőzött fájlt. A folyamat rövid időn belül ransomware-szerű műveleteket kezd végezni, például sok fájlt nyit meg, módosít, átnevez vagy töröl. A védelem célja, hogy a futás korai szakaszában felismerje ezt a mintázatot, riasztást adjon, majd tesztmódban leállítsa a gyanús folyamatot.
+A tervezett védelem abból a helyzetből indul ki, hogy a felhasználó letölt és elindít egy fertőzött fájlt. A folyamat rövid időn belül zsarolóvírusra jellemző műveleteket kezd végezni, például sok fájlt nyit meg, módosít, átnevez vagy töröl. A védelem célja, hogy a futás korai szakaszában felismerje ezt a mintázatot, riasztást adjon, majd tesztmódban leállítsa a gyanús folyamatot.
 
-Az első verzió nem célja a hálózati féregszerű terjedés, kernel szintű rootkit, exploitlánc, memóriaforenzika vagy titkosított C2 kommunikáció mély elemzése. A fókusz a végponton futó folyamat viselkedésének korai megfigyelése.
+Az első verzió a végponton futó folyamat viselkedésének korai megfigyelésére összpontosít. Kívül esik a hatókörén a hálózati férgekre jellemző terjedés, a rendszermag szintjén rejtőző kártevők (rootkitek), a sérülékenységek láncolt kihasználása, a memória igazságügyi vizsgálata és a titkosított vezérlőkommunikáció (C2) mélyreható elemzése.
 
 ## 5. Magas szintű architektúra
 
@@ -69,38 +69,38 @@ Az első verzió nem célja a hálózati féregszerű terjedés, kernel szintű 
               |
               v
 +----------------------------+
-| C#/.NET Agent              |
-| - process figyelés         |
-| - fájlrendszer figyelés    |
-| - feature extraction       |
+| C#/.NET-agent              |
+| - folyamatfigyelés         |
+| - fájlrendszer-figyelés    |
+| - jellemzők képzése        |
 | - naplózás                 |
 +----------------------------+
               |
               v
 +----------------------------+
-| ML Inference komponens     |
+| Modell kiértékelése        |
 | - ONNX Runtime vagy REST   |
-| - risk score: 0.0 - 1.0    |
+| - kockázati pontszám 0–1   |
 +----------------------------+
               |
               v
 +----------------------------+
 | Döntési réteg              |
-| - allow                    |
-| - warn                     |
-| - block test módban        |
+| - engedélyezés             |
+| - figyelmeztetés           |
+| - blokkolás tesztmódban    |
 +----------------------------+
               |
               v
 +----------------------------+
-| Napló / riport             |
-| - JSON log                 |
-| - CSV export               |
-| - konzol vagy egyszerű UI  |
+| Napló és jelentés          |
+| - JSON-napló               |
+| - CSV-export               |
+| - konzol vagy felület      |
 +----------------------------+
 ```
 
-## 6. Javasolt repository struktúra
+## 6. A projekt javasolt könyvtárszerkezete
 
 ```text
 ransomware-defense-prototype/
@@ -165,25 +165,25 @@ ransomware-defense-prototype/
     └── README.md
 ```
 
-## 7. C# agent részletes terve
+## 7. A C#-agent részletes terve
 
 ### 7.1. ProcessMonitor
 
-A `ProcessMonitor` feladata az újonnan induló folyamatok észlelése. Naplózza a process ID-t, a process nevét, az indítás idejét, valamint opcionálisan a parent process adatait. A prototípus első verziójában elegendő a folyamatindítások figyelése és naplózása. Később WMI, Windows Event Log vagy Sysmon események bevonása is lehetséges.
+A `ProcessMonitor` észleli az induló folyamatokat. Naplózza a folyamat azonosítóját (PID), nevét és indulási idejét, igény szerint a szülőfolyamat adatait is. Az első verzióban elegendő a folyamatindítások figyelése és naplózása. Később a WMI, a Windows eseménynaplója vagy a Sysmon eseményei is bevonhatók.
 
 ### 7.2. FileActivityMonitor
 
-A `FileActivityMonitor` egy konfigurációban megadott tesztkönyvtár fájlműveleteit figyeli. Első prototípushoz a .NET `FileSystemWatcher` használható. Figyelt események: fájl létrehozás, módosítás, törlés, átnevezés. Fontos megjegyzés, hogy a `FileSystemWatcher` önmagában nem mindig tudja megmondani, melyik folyamat módosított egy fájlt, ezért a fejlettebb verzióban Sysmon-alapú eseménygyűjtés javasolt.
+A `FileActivityMonitor` a beállításokban megadott tesztkönyvtár fájlműveleteit figyeli. Az első prototípushoz a .NET `FileSystemWatcher` osztálya használható. A figyelt események közé a fájlok létrehozása, módosítása, törlése és átnevezése tartozik. A `FileSystemWatcher` önmagában nem mindig tudja azonosítani a fájlt módosító folyamatot, ezért a fejlettebb verzióban Sysmon-alapú eseménygyűjtés javasolt.
 
 ### 7.3. SlidingWindowAggregator
 
-A ransomware-szerű viselkedés időben gyorsan alakulhat ki, ezért az eseményeket rövid időablakokban kell összesíteni. Javasolt időablakok: 1, 3, 5 és 10 másodperc. Minden időablakból feature-vektor készül, amelyet a modell kiértékel.
+A zsarolóvírusokra jellemző viselkedés gyorsan kialakulhat, ezért az eseményeket rövid időablakokban kell összesíteni. Javasolt az 1, 3, 5 és 10 másodperces időablakok vizsgálata. Minden időablakból jellemzővektor készül, amelyet a modell kiértékel.
 
 ### 7.4. FeatureExtractor
 
-Első verziós feature-ök:
+Az első verzióban tervezett jellemzők
 
-- process életkora másodpercben,
+- a folyamat indulása óta eltelt idő másodpercben,
 - fájlmódosítások száma,
 - fájllétrehozások száma,
 - fájltörlések száma,
@@ -197,12 +197,12 @@ Első verziós feature-ök:
 - fájlműveletek gyorsulása,
 - CPU-használat,
 - memóriahasználat,
-- IO olvasás/írás mennyisége,
+- az olvasott és írt adatok mennyisége,
 - opcionálisan fájlentrópia-változás tesztmappán belül.
 
-### 7.5. Inference komponens
+### 7.5. A modell előrejelzéseit előállító modul
 
-Bemeneti példa:
+Példa a modell bemenetére
 
 ```json
 {
@@ -220,7 +220,7 @@ Bemeneti példa:
 }
 ```
 
-Kimeneti példa:
+A példában a modell a gyakori írások és a tömeges fájlmódosítások miatt javasol blokkolást. Az indoklást a `reason` mező tartalmazza.
 
 ```json
 {
@@ -232,12 +232,12 @@ Kimeneti példa:
 
 ### 7.6. ResponsePolicy
 
-Döntési szintek:
+A kockázati pontszámhoz tartozó döntési szintek
 
-- `risk_score < 0.50`: engedélyezés, csak naplózás
-- `0.50 <= risk_score < 0.75`: fokozott megfigyelés
-- `0.75 <= risk_score < 0.90`: riasztás
-- `risk_score >= 0.90`: tesztmódban folyamat leállítása
+- `risk_score < 0.50` – Engedélyezés és naplózás
+- `0.50 <= risk_score < 0.75` – Fokozott megfigyelés
+- `0.75 <= risk_score < 0.90` – Riasztás
+- `risk_score >= 0.90` – A folyamat leállítása tesztmódban
 
 A küszöbértékek legyenek konfigurálhatók az `appsettings.json` fájlban.
 
@@ -245,13 +245,13 @@ A küszöbértékek legyenek konfigurálhatók az `appsettings.json` fájlban.
 
 A `ProcessActionService` feladata a riasztás kezelése és tesztmódban a folyamat leállítása. Az első verzióban kötelező legyen a `DryRun` mód. `DryRun = true` esetén a rendszer nem állít le folyamatot, csak naplózza, hogy milyen döntést hozott volna.
 
-## 8. Python ML pipeline részletes terve
+## 8. A Pythonban megvalósított gépi tanulási folyamat részletes terve
 
-### 8.1. Dataset betöltése
+### 8.1. Az adatkészlet betöltése
 
 A cél az, hogy a különböző adatforrásokból egységes táblázatos formátum készüljön.
 
-Javasolt közös séma:
+A javasolt közös adatszerkezet
 
 ```text
 sample_id
@@ -269,193 +269,193 @@ label
 family_optional
 ```
 
-A `label` értékei:
+A `label` mező lehetséges értékei
 
-- `0`: benign
-- `1`: ransomware
+- `0` – Ártalmatlan tevékenység
+- `1` – Zsarolóvírus tevékenysége
 
 ### 8.2. Előfeldolgozás
 
-Lépések:
+Az előfeldolgozás lépései
 
 - hiányzó értékek kezelése,
 - kategóriák egységesítése,
 - időbélyegek rendezése,
-- események időablakokba aggregálása,
+- események összesítése időablakonként,
 - numerikus mezők normalizálása,
-- train/validation/test felosztás.
+- felosztás tanító-, ellenőrző- és teszthalmazra.
 
-Fontos, hogy a train és test halmazok között ne legyen adatátfolyás. Ha lehetséges, ransomware család alapján is legyen különválasztás, hogy mérhető legyen az általánosítás.
+Kerülni kell az adatszivárgást a tanító- és a teszthalmaz között. Ha lehetséges, zsarolóvírus-családonként is különítsük el a mintákat, hogy mérhessük, mennyire általánosít a modell.
 
-### 8.3. Feature engineering
+### 8.3. Jellemzők képzése
 
-Javasolt aggregált feature-ök:
+A javasolt összesített jellemzők és mezőneveik
 
-- file_write_count_1s
-- file_write_count_5s
-- file_rename_count_5s
-- file_delete_count_5s
-- unique_file_extensions_5s
-- unique_directories_5s
-- document_file_ratio
-- archive_file_ratio
-- image_file_ratio
-- io_write_bytes_5s
-- io_read_bytes_5s
-- cpu_avg_5s
-- memory_avg_5s
-- event_rate_5s
-- suspicious_action_count
-- entropy_delta_avg_optional
+- `file_write_count_1s` – Fájlírások száma 1 másodperc alatt
+- `file_write_count_5s` – Fájlírások száma 5 másodperc alatt
+- `file_rename_count_5s` – Átnevezések száma 5 másodperc alatt
+- `file_delete_count_5s` – Fájltörlések száma 5 másodperc alatt
+- `unique_file_extensions_5s` – Különböző fájlkiterjesztések száma 5 másodperc alatt
+- `unique_directories_5s` – Érintett mappák száma 5 másodperc alatt
+- `document_file_ratio` – Dokumentumok aránya
+- `archive_file_ratio` – Archív fájlok aránya
+- `image_file_ratio` – Képfájlok aránya
+- `io_write_bytes_5s` – 5 másodperc alatt írt bájtok száma
+- `io_read_bytes_5s` – 5 másodperc alatt olvasott bájtok száma
+- `cpu_avg_5s` – Átlagos processzorhasználat 5 másodperc alatt
+- `memory_avg_5s` – Átlagos memóriahasználat 5 másodperc alatt
+- `event_rate_5s` – Események gyakorisága 5 másodperces időablakban
+- `suspicious_action_count` – Gyanús műveletek száma
+- `entropy_delta_avg_optional` – Átlagos entrópiaváltozás (választható)
 
 ### 8.4. Modellválasztás
 
-Első baseline:
+A kezdeti összehasonlításhoz javasolt modellek
 
-- Logistic Regression
-- Random Forest
+- Logisztikus regresszió
+- Véletlen erdő (Random Forest)
 
-Javasolt fő modell:
+A fő modellre vonatkozó javaslat
 
-- Random Forest vagy XGBoost/LightGBM
+- Véletlen erdő (Random Forest), XGBoost vagy LightGBM
 
-Indoklás: ezek jól működnek táblázatos feature-ökön, gyorsak, könnyen magyarázhatók, és szakdolgozatban egyszerűen értékelhetők.
+Ezek a modellek jól kezelik a táblázatos adatokat, gyorsak, könnyen magyarázhatók, és a szakdolgozatban egyszerűen kiértékelhetők.
 
-Későbbi fejlesztési lehetőség:
+További fejlesztési lehetőségek
 
 - LSTM,
 - 1D CNN,
-- online learning,
-- anomaly detection,
-- Isolation Forest,
-- Autoencoder.
+- folyamatos tanulás a beérkező adatokból,
+- rendellenességek észlelése,
+- izolációs erdő (Isolation Forest),
+- automatikus kódoló (autoencoder).
 
-### 8.5. Kiértékelési metrikák
+### 8.5. A kiértékelés mérőszámai
 
-Kötelező metrikák:
+A kötelező mérőszámok és kimutatások
 
-- accuracy,
-- precision,
-- recall,
-- F1-score,
-- false positive rate,
-- false negative rate,
-- ROC-AUC,
-- confusion matrix.
+- helyes besorolások aránya (`accuracy`),
+- a pozitívnak jelzett esetek között a valóban pozitívak aránya (`precision`),
+- a ténylegesen pozitív esetek közül a felismert esetek aránya (`recall`),
+- F1-pontszám (`F1-score`),
+- téves pozitív arány (FPR),
+- téves negatív arány (FNR),
+- a ROC-görbe alatti terület (ROC-AUC),
+- tévesztési mátrix.
 
-A szakdolgozat szempontjából kiemelten fontos:
+A szakdolgozatban különösen fontos mérni a következőket.
 
-- detection latency,
-- hány másodperc alatt észlel a modell,
-- hány fájl módosulhat a riasztás előtt,
-- mennyi téves riasztást ad normál programoknál.
+- Mennyi az észlelési késleltetés a teljes rendszerben?
+- Hány másodperc alatt észlel a modell?
+- Hány fájl módosulhat a riasztás előtt?
+- Hány téves riasztást ad a rendszer normál programok használatakor?
 
 ### 8.6. Modell exportálása
 
-Javasolt:
+Javasolt fájlformátumok
 
 - `model.joblib` fejlesztéshez,
 - `model.onnx` C# integrációhoz.
 
 ## 9. Biztonságos tesztelési terv
 
-### 9.1. Első tesztszint: offline dataset
+### 9.1. Első tesztszint – előre rögzített adatkészlet
 
-A modell először kizárólag statikus dataseteken legyen tesztelve. Nem szükséges valódi ransomware-t futtatni a fejlesztés kezdeti szakaszában.
+Először kizárólag statikus adatkészleteken teszteljük a modellt. A fejlesztés kezdeti szakaszában nincs szükség valódi zsarolóvírus futtatására.
 
-Tilos:
+A tesztelés során tilos
 
-- valódi ransomware futtatása fizikai rendszeren,
-- internetkapcsolattal rendelkező gépen való teszt,
-- személyes vagy fontos adatok használata tesztfájlokként.
+- valódi zsarolóvírust futtatni fizikai gépen,
+- internetkapcsolattal rendelkező gépen tesztelni,
+- személyes vagy fontos adatokat tesztfájlként használni.
 
-### 9.2. Második tesztszint: biztonságos szimulátor
+### 9.2. Második tesztszint – biztonságos szimulátor
 
-Használható:
+A teszthez használható
 
-- ransomware-szimulátor,
+- zsarolóvírus viselkedését utánzó szimulátor,
 - saját ártalmatlan tesztprogram,
 - kontrollált tesztmappa mintafájlokkal.
 
-A szimulátor célja nem valódi titkosítás, hanem a fájlműveleti minta előállítása.
+A szimulátor ezen a tesztszinten valódi titkosítás nélkül állítja elő a fájlműveleti mintát.
 
-### 9.3. Harmadik tesztszint: izolált VM
+### 9.3. Harmadik tesztszint – elszigetelt virtuális gép
 
-Valódi ransomware-minta csak akkor kerülhet szóba, ha:
+Valódi zsarolóvírus-minta használata csak az alábbi feltételek együttes teljesülésekor merülhet fel.
 
-- a konzulens engedélyezi,
-- teljesen izolált virtuális gépben történik,
-- nincs internet,
-- nincs megosztott mappa,
-- nincs host-guest clipboard,
-- snapshotból bármikor visszaállítható,
-- kizárólag tesztadatok vannak a rendszerben.
+- A konzulens engedélyezi a vizsgálatot.
+- A vizsgálat teljesen elszigetelt virtuális gépen zajlik.
+- Nincs internetkapcsolat.
+- Nincs megosztott mappa.
+- A gazdagép és a virtuális gép nem használ közös vágólapot.
+- A virtuális gép pillanatképből bármikor visszaállítható.
+- A rendszerben kizárólag tesztadatok vannak.
 
-A projekt első fejlesztési szakaszában valódi ransomware futtatása nem szükséges.
+A projekt első fejlesztési szakaszában nincs szükség valódi zsarolóvírus futtatására.
 
 ## 10. Fejlesztési mérföldkövek
 
-### Mérföldkő 1: dokumentáció és adatterv
+### 1. mérföldkő – Dokumentáció és adatterv
 
-- datasetek kiválasztása,
-- feature-lista véglegesítése,
+- adatkészletek kiválasztása,
+- a jellemzők listájának véglegesítése,
 - biztonsági szabályok dokumentálása.
 
-Kimenet:
+Elkészítendő dokumentumok
 
 - `docs/architecture.md`
 - `docs/dataset_notes.md`
 - `docs/safety_guidelines.md`
 
-### Mérföldkő 2: Python baseline modell
+### 2. mérföldkő – A kiindulási modell elkészítése Pythonban
 
-- dataset betöltése,
-- preprocessing,
-- feature engineering,
-- Random Forest modell tanítása,
-- metrikák kiírása.
+- az adatkészlet betöltése,
+- előfeldolgozás,
+- a jellemzők képzése,
+- véletlen erdő (Random Forest) modell tanítása,
+- a mérőszámok kiírása.
 
-Kimenet:
+A tanítás és kiértékelés kimeneti fájljai
 
 - `model.joblib`
 - `evaluation_report.md`
 
-### Mérföldkő 3: C# naplózó agent
+### 3. mérföldkő – Naplózó agent C#-ban
 
-- új folyamatok figyelése,
+- folyamatindítások figyelése,
 - fájlrendszeri események naplózása,
-- JSON/CSV log generálása,
+- naplók előállítása JSON- és CSV-formátumban,
 - `DryRun` mód.
 
-Kimenet:
+A mérföldkő eredményei
 
 - futtatható C# prototípus,
 - naplózott események.
 
-### Mérföldkő 4: C# + ML integráció
+### 4. mérföldkő – A gépi tanulási modell integrálása a C#-alkalmazásba
 
 - ONNX Runtime integráció,
-- feature-vektor átadása modellnek,
-- risk score számítása,
+- a jellemzővektor átadása a modellnek,
+- a kockázati pontszám kiszámítása,
 - döntési logika.
 
-Kimenet:
+A mérföldkő eredménye
 
-- agent, amely kockázati pontszámot számol.
+- Kockázati pontszámot számító agent.
 
-### Mérföldkő 5: védelmi reakció tesztmódban
+### 5. mérföldkő – Védelmi válasz tesztmódban
 
 - riasztás,
 - folyamat leállítása csak tesztmódban,
-- esemény riportálása.
+- jelentés készítése az eseményről.
 
-Kimenet:
+A mérföldkő eredménye
 
-- működő demo kontrollált tesztkörnyezetben.
+- Működő bemutató ellenőrzött tesztkörnyezetben.
 
 ## 11. Konfigurációs példa
 
-`appsettings.json`:
+Példa az `appsettings.json` beállításaira
 
 ```json
 {
@@ -481,56 +481,56 @@ Kimenet:
 }
 ```
 
-## 12. Elsőként elkészítendő feladatok Copilot számára
+## 12. A Copilot első fejlesztési feladatai
 
-### Task 1
+### 1. feladat – A C#-projektek létrehozása
 
-Hozd létre a C# solutiont az alábbi projektekkel:
+Hozd létre a C#-megoldást az alábbi projektekkel.
 
 - `RansomwareDefense.Agent`
 - `RansomwareDefense.Agent.Tests`
 
 Készíts alap `Program.cs` fájlt, amely betölti az `appsettings.json` konfigurációt, majd elindítja a monitorozó szolgáltatásokat DryRun módban.
 
-### Task 2
+### 2. feladat – A folyamatindítások figyelése
 
-Készíts `ProcessMonitor` osztályt, amely észleli az újonnan induló folyamatokat, és naplózza:
+Készíts `ProcessMonitor` osztályt, amely észleli az induló folyamatokat, és naplózza az alábbi adatokat.
 
-- process ID,
-- process név,
-- indítási idő,
-- parent process opcionálisan.
+- A folyamat azonosítója (PID)
+- A folyamat neve
+- Az indítás időpontja
+- Igény szerint a szülőfolyamat adatai
 
-### Task 3
+### 3. feladat – A fájlműveletek figyelése
 
-Készíts `FileActivityMonitor` osztályt, amely `FileSystemWatcher` használatával figyel egy konfigurációban megadott tesztkönyvtárat, és naplózza:
+Készíts `FileActivityMonitor` osztályt, amely a `FileSystemWatcher` segítségével figyeli a beállításokban megadott tesztkönyvtárat, és naplózza az alábbi fájlműveleteket.
 
 - létrehozás,
 - módosítás,
 - törlés,
 - átnevezés.
 
-### Task 4
+### 4. feladat – Az időablakok összesítése
 
-Készíts `FeatureVector` modellt és `SlidingWindowAggregator` osztályt, amely az eseményeket 5 másodperces ablakokba gyűjti, majd feature-vektort készít.
+Készíts `FeatureVector` modellt és `SlidingWindowAggregator` osztályt. Az osztály öt másodperces időablakokba gyűjtse az eseményeket, majd készítsen belőlük jellemzővektort.
 
-### Task 5
+### 5. feladat – A kockázat pontozása
 
-Készíts `IModelScorer` interfészt és egy ideiglenes `MockModelScorer` implementációt, amely szabályalapon ad vissza risk score-t. A valódi ONNX integráció későbbi feladat.
+Készíts `IModelScorer` interfészt és hozzá egy ideiglenes `MockModelScorer` megvalósítást, amely szabályok alapján számít kockázati pontszámot. Az ONNX integrálása későbbi feladat.
 
-### Task 6
+### 6. feladat – Döntés a pontszám alapján
 
-Készíts `ResponsePolicy` osztályt, amely a risk score alapján dönt:
+Készíts `ResponsePolicy` osztályt, amely a kockázati pontszám alapján az alábbi döntések egyikét hozza meg.
 
-- allow,
-- warn,
-- block.
+- Engedélyezés (`allow`)
+- Figyelmeztetés (`warn`)
+- Blokkolás (`block`)
 
-DryRun módban csak naplózza a block döntést, de ne állítsa le a folyamatot.
+DryRun módban a rendszer csak naplózza a blokkolási döntést, és hagyja futni a folyamatot.
 
-### Task 7
+### 7. feladat – A Python-projekt létrehozása
 
-Készíts Python projektet `ml-python` mappában:
+Készíts Python-projektet az `ml-python` mappában a következő fájlokkal.
 
 - `load_dataset.py`
 - `preprocess.py`
@@ -539,40 +539,40 @@ Készíts Python projektet `ml-python` mappában:
 - `evaluate_model.py`
 - `export_onnx.py`
 
-Az első verzió használjon dummy CSV bemenetet és Random Forest modellt.
+Az első verzió bemenete egy mintaadatokat tartalmazó CSV-fájl legyen, az alkalmazott modell pedig véletlen erdő (Random Forest).
 
 ## 13. Fontos biztonsági megkötések
 
-- Ne tartalmazzon a repository ransomware-kódot.
+- A projekt forráskódja ne tartalmazzon zsarolóvírus-kódot.
 - Ne töltsön le automatikusan kártevőmintákat.
 - Ne legyen olyan kód, amely valódi fájlokat titkosít.
 - A szimulátor kizárólag tesztmappában dolgozhat.
 - A folyamatleállítás első verzióban DryRun módban legyen.
-- Valódi malware-teszt nem része az első fejlesztési mérföldköveknek.
+- A valódi kártevőkkel végzett tesztelés kívül esik az első fejlesztési mérföldkövek körén.
 - A projekt minden része védelmi, oktatási és kutatási célú.
 
 ## 14. Szakdolgozati demonstrációs forgatókönyv
 
-A demo során:
+A bemutató lépései
 
 1. Elindul a C# agent DryRun módban.
 2. A felhasználó elindít egy ártalmatlan tesztprogramot.
 3. A tesztprogram sok fájlműveletet végez egy külön tesztmappában.
 4. Az agent összegyűjti az eseményeket.
-5. A feature-vektor alapján a modell magas kockázati pontszámot ad.
+5. A jellemzővektor alapján a modell magas kockázati pontszámot ad.
 6. Az agent riasztást naplóz.
 7. Tesztmódban bemutatható a folyamatleállítás is.
-8. A rendszer riportot készít a detektálási időről és az érintett fájlok számáról.
+8. A rendszer jelentést készít az észlelési időről és az érintett fájlok számáról.
 
 ## 15. Elvárt eredmény
 
-A prototípusnak a fejlesztés végére képesnek kell lennie arra, hogy:
+A fejlesztés végére a prototípusnak az alábbi követelményeket kell teljesítenie.
 
 - Windows környezetben fusson,
-- figyelje az új folyamatokat,
+- figyelje a folyamatok indulását,
 - figyelje a fájlműveleteket egy kijelölt tesztkönyvtárban,
-- rövid időablakok alapján feature-vektort készítsen,
-- gépi tanulási modell segítségével risk score-t számítson,
+- rövid időablakok alapján jellemzővektort készítsen,
+- gépi tanulási modell segítségével kockázati pontszámot számítson,
 - gyanús viselkedés esetén riasztást adjon,
 - tesztmódban leállítsa a gyanús folyamatot,
 - minden eseményt naplózzon későbbi szakdolgozati kiértékeléshez.

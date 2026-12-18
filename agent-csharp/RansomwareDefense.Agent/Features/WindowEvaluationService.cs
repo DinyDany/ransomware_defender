@@ -21,6 +21,8 @@ public sealed class WindowEvaluationService(
     ILogger<WindowEvaluationService> logger) : BackgroundService
 {
     private readonly AgentOptions _options = options.Value;
+    private readonly SemaphoreSlim _evaluation = new(1, 1);
+    private int _finalized;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -31,6 +33,16 @@ public sealed class WindowEvaluationService(
         {
             await Task.Delay(interval, stoppingToken);
 
+            await EvaluatePendingAsync(stoppingToken);
+        }
+    }
+
+    public async Task EvaluatePendingAsync(CancellationToken token)
+    {
+        await _evaluation.WaitAsync(token);
+        try
+        {
+            var stoppingToken = token;
             var features = aggregator.TakeSnapshot(DateTimeOffset.UtcNow);
             features = features with
             {
@@ -40,7 +52,7 @@ public sealed class WindowEvaluationService(
             };
             if (features.total_events == 0)
             {
-                continue;
+                return;
             }
 
             await csvFeatureLogger.WriteAsync(features, stoppingToken);
@@ -56,5 +68,12 @@ public sealed class WindowEvaluationService(
                 fileActivityModelPrediction,
                 stoppingToken);
         }
+        finally { _evaluation.Release(); }
+    }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await base.StopAsync(cancellationToken);
+        if (Interlocked.Exchange(ref _finalized, 1) == 0) await EvaluatePendingAsync(cancellationToken);
     }
 }

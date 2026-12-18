@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+os.environ.setdefault("OMP_NUM_THREADS", "1")
 import platform
 import traceback
 from datetime import datetime, timezone
